@@ -42,7 +42,7 @@ class SessionState:
         """Resolve replies such as '2' or 'the second one'; leave state on mismatch."""
         if self.pending_question is None:
             return None
-        index = _candidate_index(reply)
+        index = candidate_index(reply)
         if index is None or index < 1 or index > len(self.candidates):
             return None
         selected = self.candidates[index - 1]
@@ -51,7 +51,7 @@ class SessionState:
 
     def is_candidate_reply(self, reply: str) -> bool:
         """Tell a syntactically numbered reply from a new natural-language task."""
-        return self.pending_question is not None and _candidate_index(reply) is not None
+        return self.pending_question is not None and candidate_index(reply) is not None
 
     def clear(self) -> None:
         """Forget pending clarification and candidates."""
@@ -59,7 +59,7 @@ class SessionState:
         self.candidates = ()
 
 
-def _candidate_index(reply: str) -> int | None:
+def candidate_index(reply: str) -> int | None:
     if not isinstance(reply, str):
         return None
     normalized = reply.strip().casefold()
@@ -71,5 +71,5 @@ def _candidate_index(reply: str) -> int | None:
         return None
     token = match.group(1)
     if token[0].isdigit():
-        return int(re.match(r"\d+", token).group())
+        return int(re.match(r"\d+", token).group()) if len(token) <= 10 else -1
     return _ORDINALS[token]

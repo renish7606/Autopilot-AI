@@ -34,6 +34,10 @@ class TaskMemory:
                     created_at TEXT NOT NULL,
                     last_active TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS session_context (
+                    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+                    context_json TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS task_history (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     session_id TEXT NOT NULL,
@@ -90,6 +94,29 @@ class TaskMemory:
                 "SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)
             ).fetchone() is not None
 
+    def get_context(self, session_id: str) -> dict[str, Any]:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT context_json FROM session_context WHERE session_id = ?", (session_id,)
+            ).fetchone()
+        try:
+            context = json.loads(row[0]) if row else {}
+            return context if isinstance(context, dict) else {}
+        except (ValueError, TypeError):
+            return {}
+
+    def session_summaries(self, limit: int = 50) -> list[dict[str, Any]]:
+        """List active sessions without fetching or deserializing stored tool output."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """SELECT h.session_id, recent.task_count, h.goal AS last_goal
+                   FROM (SELECT session_id, count(*) AS task_count, max(id) AS latest
+                         FROM task_history GROUP BY session_id ORDER BY latest DESC LIMIT ?) recent
+                   JOIN task_history h ON h.id = recent.latest ORDER BY recent.latest DESC""",
+                (_bounded_limit(limit, 100),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def record_step(
         self,
         session_id: str,
@@ -98,6 +125,7 @@ class TaskMemory:
         status: str,
         summary: str,
         output: Any,
+        context: dict[str, Any] | None = None,
     ) -> None:
         now = self._now()
         output_json = json.dumps(output, ensure_ascii=False, separators=(",", ":"), default=str)
@@ -109,6 +137,14 @@ class TaskMemory:
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (session_id, now, goal, tool_name, status, summary, output_json),
             )
+
+            if context:
+                connection.execute(
+                    "INSERT OR REPLACE INTO session_context VALUES (?, ?)",
+                    (session_id, json.dumps(context, separators=(",", ":"))),
+                )
+            elif context is not None:
+                connection.execute("DELETE FROM session_context WHERE session_id = ?", (session_id,))
 
     def get_recent_history(self, session_id: str, limit: int = 10) -> list[dict[str, Any]]:
         bounded = _bounded_limit(limit, 100)
