@@ -34,8 +34,8 @@ def main() -> None:
     parser.add_argument("--clear-approved-dirs", action="store_true", help="Clear the persistent search allowlist.")
     parser.add_argument("--approve-app", type=str, action="append", default=[], help="Permanently approve an application name for launching; may be repeated.")
     parser.add_argument("--list-approved-apps", action="store_true", help="Show applications approved for launching.")
-    parser.add_argument("--planner", choices=("ollama", "heuristic"), default="ollama", help="Use local Ollama (default) or the deterministic starter planner")
-    parser.add_argument("--approve", action="store_true", help="Explicitly approve the planned filesystem change (create/copy).")
+    parser.add_argument("--planner", choices=("auto", "ollama", "heuristic", "langgraph"), default="auto", help="Auto uses direct tools for familiar tasks and LangGraph for complex tasks.")
+    parser.add_argument("--approve", action="store_true", help="Approve deterministic operations for this one task. Use interactive mode to approve model-selected actions.")
     parser.add_argument("--debug", action="store_true", help="Print the full structured JSON report, including plans and verification evidence.")
     parser.add_argument("--delay-seconds", type=int, choices=range(0, 31), default=0, help="Wait up to 30 seconds before desktop inspection so you can switch to the app to inspect.")
     parser.add_argument("--interactive", action="store_true", help="Start a persistent conversation; numbered search results can be selected in the next turn.")
@@ -52,7 +52,7 @@ def main() -> None:
     if args.interactive and args.goal:
         parser.error("Use --interactive without a task goal; enter tasks at the prompt.")
     if args.interactive and args.approve:
-        parser.error("Interactive mode cannot pre-approve filesystem changes; approve changes with a one-shot command.")
+        parser.error("Interactive mode requires an explicit decision for each preview.")
     if args.history is not None and (args.goal or args.interactive or args.resume):
         parser.error("Use --history by itself, optionally followed by a session ID.")
 
@@ -102,7 +102,7 @@ def main() -> None:
         print(json.dumps({"status": "error", "message": str(exc)}, indent=2))
         raise SystemExit(1) from exc
     print(render_report(report, debug=args.debug))
-    if report["status"] not in ("completed", "approval_required"):
+    if report["status"] not in ("completed", "approval_required", "candidate_selected", "answered"):
         raise SystemExit(1)
 
 
@@ -110,9 +110,9 @@ def _run_interactive(args: argparse.Namespace) -> None:
     """Run a persistent prompt loop; each task still goes through run_goal."""
     memory = TaskMemory()
     session = ConversationSession(memory, args.resume) if args.resume else ConversationSession(memory)
-    approved_dirs = [*load_approved_dirs(), *args.approved_dir]
     print(f"AutoPilot conversation started. Session ID: {session.session_id}")
-    print("Type 'exit' or 'quit' to end. Task history persists across runs; numbered search choices remain temporary.")
+    print("Type 'exit' or 'quit' to end. Resume saved choices with --resume. Type 'forget context' to clear them.")
+    pending = None
     while True:
         try:
             message = input("You> ").strip()
@@ -124,18 +124,35 @@ def _run_interactive(args: argparse.Namespace) -> None:
             return
         if not message:
             continue
+        if pending is not None and message.casefold() in {"approve", "deny"}:
+            preview, pending = pending, None
+            if message.casefold() == "deny":
+                print("Approval declined.")
+                continue
+            from .approvals import resume_preview
+            report = session.record("approve", resume_preview(
+                preview, args.workspace, [*load_approved_dirs(), *args.approved_dir]))
+            print(render_report(report, debug=args.debug))
+            if report["status"] == "approval_required":
+                pending = report
+                print("Type approve or deny to review this next operation.")
+            continue
+        pending = None
         report = session.handle(
             message,
             lambda goal: run_goal(
                 goal,
                 args.workspace,
                 planner=args.planner,
-                approved_dirs=approved_dirs,
+                approved_dirs=[*load_approved_dirs(), *args.approved_dir],
                 approved=args.approve,
                 desktop_delay_seconds=args.delay_seconds,
             ),
         )
         print(render_report(report, debug=args.debug))
+        if report["status"] == "approval_required":
+            pending = report
+            print("Type approve or deny for this exact operation. A new task discards it.")
 
 
 def render_report(report: dict, debug: bool = False) -> str:
@@ -151,6 +168,7 @@ def format_report(report: dict) -> str:
     """Render a concise human-readable result; use --debug for full JSON."""
     labels = {
         "completed": "Completed",
+        "answered": "Answered",
         "approval_required": "Approval required",
         "clarification_required": "Clarification required",
         "failed": "Failed",
@@ -210,7 +228,22 @@ def format_report(report: dict) -> str:
             result = item.get("tool_result", {})
             output = result.get("output", {})
             lines.append(f"- {plan.get('description', plan.get('tool_name', 'Operation'))}")
-            if plan.get("tool_name") == "list_directory":
+            if plan.get("tool_name", "").startswith("mcp_") and item.get("verification", {}).get("passed"):
+                if output.get("format") and output.get("path"):
+                    lines.append(f"  File: {output['path']}")
+                if output.get("repository"):
+                    lines.append(f"  Repository: {output['repository']}")
+                if output.get("url"):
+                    lines.append(f"  {output['title']} · {output['url']}")
+                if "links" in output:
+                    lines.extend(f"  {link['title']} · {link['url']}" for link in output["links"])
+                elif plan["tool_name"] == "mcp_browser_fill":
+                    lines.append("  Preview verified. Nothing was submitted. The isolated page has been closed.")
+                else:
+                    lines.append(output["text"])
+                if output.get("truncated"):
+                    lines.append("  Output was truncated.")
+            elif plan.get("tool_name") == "list_directory":
                 items = output.get("items", [])
                 visible_items = [item for item in items if isinstance(item, dict)]
                 lines.append(f"  Found {len(visible_items)} item(s).")
@@ -240,6 +273,12 @@ def format_report(report: dict) -> str:
                         lines.append(f"  Search warning: {error}")
                     if len(output.get("errors", [])) > 3:
                         lines.append(f"  ...and {len(output['errors']) - 3} more search warning(s). Use --debug for the full report.")
+            elif plan.get("tool_name") == "semantic_search":
+                if output.get("note"):
+                    lines.append(f"  {output['note']}")
+                for index, hit in enumerate(output.get("results", []), 1):
+                    lines.append(f"  {index}) {hit['file_path']}")
+                    lines.append(f"     {hit['top_snippet']}")
             elif plan.get("tool_name") == "search_web":
                 results = output.get("results", [])
                 lines.append(f"  Provider: {output.get('provider', 'unknown')}")
@@ -361,7 +400,11 @@ def format_report(report: dict) -> str:
                 lines.append(f"Content preview: {preview}")
                 if content_truncated:
                     lines.append(f"Preview limited to 500 characters ({len(content)} total); use --debug to inspect the full plan.")
-        lines.append("Next: review the planned change, then rerun the same task with --approve.")
+        lines.append("Review " + json.dumps(plan.get("arguments", {}), ensure_ascii=True))
+        if report.get("planner") == "langgraph_react":
+            lines.append("Use --interactive to confirm model-selected actions.")
+        else:
+            lines.append("Next: review the planned change, then rerun the same task with --approve.")
     elif status == "clarification_required":
         lines.append(f"Question: {report.get('question', 'Please clarify the request.')}")
         candidates = report.get("candidates", [])
