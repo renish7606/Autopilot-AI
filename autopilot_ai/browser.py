@@ -89,24 +89,29 @@ def open_webpage(url: str) -> dict:
         except PlaywrightError as exc:
             raise BrowserToolError(f"Could not start Chromium: {exc}") from exc
         try:
-            context = browser.new_context(accept_downloads=False, java_script_enabled=True)
+            context = browser.new_context(accept_downloads=False, java_script_enabled=True, service_workers="block")
             page = context.new_page()
             blocked_requests: list[str] = []
 
-            def guard_request(route) -> None:
-                if route.request.method not in ("GET", "HEAD"):
-                    blocked_requests.append("method")
-                    route.abort()
-                    return
-                try:
-                    _validate_public_url(route.request.url, dns_cache)
-                except BrowserToolError:
-                    blocked_requests.append("destination")
-                    route.abort()
-                else:
-                    route.continue_()
+            # A Playwright route continued at the first URL can skip later redirects.
+            # Pause each actual Chromium request before it leaves the page.
+            session = context.new_cdp_session(page)
 
-            page.route("**/*", guard_request)
+            def guard_request(event: dict) -> None:
+                request = event["request"]
+                request_id = event["requestId"]
+                try:
+                    if request["method"] not in ("GET", "HEAD"):
+                        raise BrowserPolicyError("Unsupported method.")
+                    _validate_public_url(request["url"], dns_cache)
+                except BrowserToolError:
+                    blocked_requests.append("method or destination")
+                    session.send("Fetch.failRequest", {"requestId": request_id, "errorReason": "BlockedByClient"})
+                else:
+                    session.send("Fetch.continueRequest", {"requestId": request_id})
+
+            session.on("Fetch.requestPaused", guard_request)
+            session.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
             try:
                 response = page.goto(url, wait_until="domcontentloaded", timeout=_NAVIGATION_TIMEOUT_MS)
                 if response is None:

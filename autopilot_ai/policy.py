@@ -18,9 +18,9 @@ _DESTRUCTIVE_COMMAND_PATTERNS = (
     r"\bmkfs\b",
 )
 _SAFE_INSPECTION_COMMAND = re.compile(
-    r"(?:dir(?:\s+[^&|;<>]*)?|echo\s+.+|ipconfig(?:\s+[^&|;<>]*)?|"
-    r"git\s+status(?:\s+[^&|;<>]*)?|python\s+--version|pip\s+list(?:\s+[^&|;<>]*)?)\Z",
-    re.IGNORECASE,
+    r"(?:dir(?: /[ab])?|echo [a-z0-9 .,=_:/+-]+|ipconfig(?: /all)?|"
+    r"git status(?: --short)?|python --version|pip list)\Z",
+    re.IGNORECASE | re.ASCII,
 )
 
 
@@ -29,7 +29,7 @@ def command_risk(command: str) -> tuple[str, bool]:
     normalized = " ".join(command.casefold().split())
     if any(re.search(pattern, normalized, re.IGNORECASE) for pattern in _DESTRUCTIVE_COMMAND_PATTERNS):
         raise PolicyError("The command is blocked by the destructive-command policy.")
-    if _SAFE_INSPECTION_COMMAND.fullmatch(normalized):
+    if _SAFE_INSPECTION_COMMAND.fullmatch(command.strip(" ")):
         return "low", False
     if any(token in normalized for token in ("&", "|", ";", ">", "<")):
         return "high", True

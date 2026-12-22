@@ -26,7 +26,7 @@ def browser_fixture_server():
         def do_GET(self) -> None:
             if self.path == "/redirect-private":
                 self.send_response(302)
-                self.send_header("Location", "http://192.168.1.1/private")
+                self.send_header("Location", f"http://localhost:{self.server.server_port}/private")
                 self.end_headers()
                 return
             if self.path == "/post-page":
@@ -42,7 +42,7 @@ def browser_fixture_server():
             self.end_headers()
             try:
                 self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
 
         def do_POST(self) -> None:
