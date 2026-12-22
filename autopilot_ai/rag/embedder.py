@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import json
 import math
 import os
@@ -91,4 +92,12 @@ def embed_query(query: str) -> list[float]:
     normalized = query.strip() if isinstance(query, str) else ""
     if not normalized:
         raise ValueError("Semantic search query cannot be empty.")
-    return embed_texts([normalized])[0]
+    if len(normalized) > 2048:
+        return embed_texts([normalized])[0]
+    return list(_cached_query(OLLAMA_HOST, EMBED_MODEL, normalized))
+
+
+@lru_cache(maxsize=64)
+def _cached_query(host: str, model: str, query: str) -> tuple[float, ...]:
+    """Cache successful vectors only. Search results and access are checked live."""
+    return tuple(embed_texts([query])[0])

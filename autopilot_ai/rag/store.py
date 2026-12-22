@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+import hashlib
 from pathlib import Path
 from typing import Any
 
+from .embedder import EMBED_MODEL
+
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "rag_store"
 _COLLECTION_NAME = "workspace_chunks"
+# Chroma fixes vector dimensions at the first insert. Keep the original default index.
+if EMBED_MODEL != "nomic-embed-text":
+    _COLLECTION_NAME += "_" + hashlib.sha256(EMBED_MODEL.encode()).hexdigest()[:16]
 
 
 def _client(db_path: Path = DEFAULT_DB_PATH):
@@ -25,6 +32,7 @@ def _client(db_path: Path = DEFAULT_DB_PATH):
         raise RuntimeError(f"Could not open the local semantic-search index at {db_path}: {exc}") from exc
 
 
+@lru_cache(maxsize=4)
 def get_collection(db_path: Path = DEFAULT_DB_PATH):
     """Return the persistent collection, using cosine distance."""
     try:
@@ -39,12 +47,42 @@ def get_collection(db_path: Path = DEFAULT_DB_PATH):
         raise RuntimeError(f"Could not load the local semantic-search collection: {exc}") from exc
 
 
+def index_manifest(db_path: Path = DEFAULT_DB_PATH) -> dict[str, tuple[str, str]]:
+    """Read metadata only. Incomplete or mixed chunk sets must be rebuilt."""
+    collection = get_collection(db_path)
+    entries: dict[str, tuple[str, str, int]] = {}
+    counts: dict[str, int] = {}
+    offset = 0
+    try:
+        while True:
+            page = collection.get(include=["metadatas"], limit=1024, offset=offset)
+            rows = page.get("metadatas") or []
+            for row in rows:
+                if not row or not row.get("file_path"):
+                    continue
+                path = row["file_path"]
+                entry = (row.get("root_path", ""), row.get("signature", ""), row.get("chunk_count", 0))
+                if entries.setdefault(path, entry) != entry:
+                    entries[path] = (entry[0], "", 0)
+                counts[path] = counts.get(path, 0) + 1
+            if len(rows) < 1024:
+                break
+            offset += len(rows)
+    except Exception as exc:
+        raise RuntimeError(f"Could not read semantic index metadata: {exc}") from exc
+    return {
+        path: (root, signature if counts[path] == expected else "")
+        for path, (root, signature, expected) in entries.items()
+    }
+
+
 def upsert_chunks(
     file_path: str,
     chunks: list[str],
     embeddings: list[list[float]],
     db_path: Path = DEFAULT_DB_PATH,
     root_path: str | None = None,
+    signature: str = "",
 ) -> None:
     """Upsert chunks for one file and remove obsolete chunks after the upsert."""
     if len(chunks) != len(embeddings):
@@ -54,7 +92,7 @@ def upsert_chunks(
         return
     collection = get_collection(db_path)
     try:
-        existing = collection.get(where={"file_path": file_path}, include=["metadatas"])
+        existing = collection.get(where={"file_path": file_path}, include=[])
         old_ids = existing.get("ids") or []
         ids = [f"{file_path}::chunk::{index}" for index in range(len(chunks))]
         metadata = [
@@ -62,11 +100,14 @@ def upsert_chunks(
                 "file_path": file_path,
                 "root_path": root_path or str(Path(file_path).parent),
                 "chunk_index": index,
+                "chunk_count": len(chunks),
+                "signature": signature,
             }
             for index in range(len(chunks))
         ]
         collection.upsert(ids=ids, embeddings=embeddings, documents=chunks, metadatas=metadata)
-        obsolete = [chunk_id for chunk_id in old_ids if chunk_id not in set(ids)]
+        current_ids = set(ids)
+        obsolete = [chunk_id for chunk_id in old_ids if chunk_id not in current_ids]
         if obsolete:
             collection.delete(ids=obsolete)
     except Exception as exc:
@@ -131,7 +172,7 @@ def delete_file_chunks(file_path: str, db_path: Path = DEFAULT_DB_PATH) -> None:
     """Delete every indexed chunk belonging to one path."""
     collection = get_collection(db_path)
     try:
-        existing = collection.get(where={"file_path": file_path}, include=["metadatas"])
+        existing = collection.get(where={"file_path": file_path}, include=[])
         ids = existing.get("ids") or []
         if ids:
             collection.delete(ids=ids)

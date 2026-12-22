@@ -42,9 +42,8 @@ def semantic_search(
             "note": "No currently approved directories are available for semantic search.",
         }
 
-    stats = collection_stats()
     if approved_roots is None:
-        total_chunks = stats["total_chunks"]
+        total_chunks = collection_stats()["total_chunks"]
         root_paths: list[Path | None] = [None]
     else:
         root_paths = roots
