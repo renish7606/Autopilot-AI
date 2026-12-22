@@ -13,7 +13,7 @@ import time
 from .contracts import ToolResult, Verification
 from .browser import open_webpage
 from .desktop import DesktopToolError, inspect_active_window, inspect_desktop_state
-from .filename_matching import matches_filename
+from .filename_matching import is_link, matches_filename
 from urllib.parse import urlsplit   
 
 
@@ -228,20 +228,27 @@ def verify_file_search(
             safe_directories = []
             for name in directories:
                 directory = Path(current) / name
-                if directory.is_symlink():
-                    scan_errors.append(f"Skipped symlink directory: {directory}")
-                else:
-                    safe_directories.append(name)
+                try:
+                    if is_link(directory):
+                        scan_errors.append(f"Skipped symlink directory: {directory}")
+                    else:
+                        safe_directories.append(name)
+                except OSError as exc:
+                    scan_errors.append(str(exc))
             directories[:] = sorted(safe_directories, key=str.casefold)
-            for name in sorted(files, key=str.casefold):
+            candidates = (name for name in files if matches_filename(name, needle, match_mode, extensions))
+            for name in sorted(candidates, key=str.casefold):
                 candidate = Path(current) / name
-                if candidate.is_symlink():
-                    scan_errors.append(f"Skipped symlink file: {candidate}")
+                try:
+                    if is_link(candidate):
+                        scan_errors.append(f"Skipped symlink file: {candidate}")
+                        continue
+                    resolved = candidate.resolve(strict=True)
+                    resolved.relative_to(root)
+                    full_path = str(resolved)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    scan_errors.append(str(exc))
                     continue
-                matched = matches_filename(name, needle, match_mode, extensions)
-                if not matched:
-                    continue
-                full_path = str(candidate.resolve())
                 match_key = os.path.normcase(full_path)
                 if match_key in seen_matches:
                     continue
