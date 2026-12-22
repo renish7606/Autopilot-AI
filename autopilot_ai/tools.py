@@ -14,8 +14,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .browser import BrowserPolicyError, BrowserToolError, OpenWebpageArgs, open_webpage
 from .contracts import ToolResult
+from .connectors.catalog import TOOLS as MCP_TOOLS
+from .connectors import manager as mcp_runtime
+from .connectors.client import ConnectionErrorMCP
 from .desktop import DesktopActionPolicyError, DesktopToolError, desktop_action, inspect_active_window
-from .filename_matching import matches_filename
+from .filename_matching import is_link, matching_names
 from .policy import PathPolicy, command_risk
 from .web_search import SearchWebArgs, WebSearchError, search_web
 
@@ -356,6 +359,15 @@ def _write_file(policy: PathPolicy, path: str, content: str, mode: str, root_ind
     return output
 
 
+def normalize_command(command: str) -> str:
+    """Translate Windows aliases before risk classification and user review."""
+    if sys.platform == "win32":
+        for alias, replacement in _WINDOWS_CMD_ALIASES.items():
+            if command.lower() == alias or command.lower().startswith(alias + " "):
+                return replacement + command[len(alias):]
+    return command
+
+
 def _run_command(
     policy: PathPolicy,
     command: str,
@@ -363,18 +375,40 @@ def _run_command(
     working_dir: str,
     root_index: int,
 ) -> dict[str, Any]:
-    command_risk(command)
-    if sys.platform == "win32":
-        command_stripped = command.strip().lower()
-        for unix_command, windows_command in _WINDOWS_CMD_ALIASES.items():
-            if command_stripped == unix_command or command_stripped.startswith(unix_command + " "):
-                command = windows_command + command[len(unix_command):]
-                break
+    _, needs_approval = command_risk(command)
+    argv: list[str] | str
+    if not needs_approval:
+        # Automatic commands never interpolate user input into a shell script.
+        tokens = command.strip(" ").split()
+        name = tokens[0].lower()
+        if name == "echo":
+            argv = [sys.executable, "-I", "-S", "-c", "import sys; print(sys.argv[1])", command.strip(" ")[5:]]
+        elif name == "dir":
+            if sys.platform == "win32":
+                argv = [str(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"), "/d", "/c", "dir", *tokens[1:]]
+            else:
+                argv = [sys.executable, "-I", "-S", "-c", "import os; print(*sorted(os.listdir()), sep='\\n')"]
+        elif name == "python":
+            argv = [sys.executable, "--version"]
+        elif name == "pip":
+            argv = [sys.executable, "-I", "-m", "pip", "--disable-pip-version-check", "list"]
+        elif name == "git":
+            git = shutil.which("git.exe" if os.name == "nt" else "git")
+            if not git:
+                raise ToolError("Git is unavailable.")
+            argv = [str(Path(git).resolve()), "--no-optional-locks", "-c", "core.fsmonitor=false",
+                    "--no-pager", "status", "--ignore-submodules=all", *tokens[2:]]
+        elif name == "ipconfig" and os.name == "nt":
+            argv = [str(Path(os.environ["SystemRoot"]) / "System32" / "ipconfig.exe"), *tokens[1:]]
+        else:
+            raise ToolError("Inspection command unavailable on this platform.")
+    else:
+        argv = command
     cwd = policy.resolve(working_dir, root_index)
     try:
         proc = subprocess.run(
-            command,
-            shell=True,
+            argv,
+            shell=needs_approval,
             cwd=cwd,
             capture_output=True,
             text=True,
@@ -603,20 +637,26 @@ def _search_files(
             safe_directories = []
             for name in directories:
                 directory = Path(current) / name
-                if directory.is_symlink():
-                    errors.append(f"Skipped symlink directory: {directory}")
-                else:
-                    safe_directories.append(name)
+                try:
+                    if is_link(directory):
+                        errors.append(f"Skipped symlink directory: {directory}")
+                    else:
+                        safe_directories.append(name)
+                except OSError as exc:
+                    errors.append(str(exc))
             directories[:] = sorted(safe_directories, key=str.casefold)
-            for name in sorted(files, key=str.casefold):
+            for name in matching_names(files, needle, match_mode, extensions):
                 candidate = Path(current) / name
-                if candidate.is_symlink():
-                    errors.append(f"Skipped symlink file: {candidate}")
+                try:
+                    if is_link(candidate):
+                        errors.append(f"Skipped symlink file: {candidate}")
+                        continue
+                    resolved = candidate.resolve(strict=True)
+                    resolved.relative_to(root)
+                    full_path = str(resolved)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    errors.append(str(exc))
                     continue
-                matched = matches_filename(name, needle, match_mode, extensions)
-                if not matched:
-                    continue
-                full_path = str(candidate.resolve())
                 match_key = os.path.normcase(full_path)
                 if match_key in seen_matches:
                     continue
@@ -688,26 +728,43 @@ class ToolRegistry:
 
     @property
     def names(self) -> tuple[str, ...]:
+        return tuple(sorted((*self._tools, *MCP_TOOLS)))
+
+    @property
+    def native_names(self) -> tuple[str, ...]:
         return tuple(sorted(self._tools))
 
     def validate_arguments(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Validate and normalize arguments before policy checks or side effects."""
         entry = self._tools.get(name)
-        if entry is None:
+        if entry is None and name not in MCP_TOOLS:
             raise ToolArgumentsError([{"type": "unknown_tool", "loc": ["tool_name"], "msg": "Tool is not registered."}])
-        schema, _ = entry
+        schema = MCP_TOOLS[name].schema if name in MCP_TOOLS else entry[0]
         try:
             return schema.model_validate(arguments).model_dump()
         except ValidationError as exc:
             raise ToolArgumentsError(exc.errors(include_url=False)) from exc
 
-    def execute(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+    def execute(self, name: str, arguments: dict[str, Any], *, approved_command: bool = False,
+                approved_mcp: bool = False) -> ToolResult:
+        if name in MCP_TOOLS:
+            try:
+                output = mcp_runtime.manager.invoke(self._policy, name, arguments, approved=approved_mcp)
+                return ToolResult(status="success", output=output)
+            except ConnectionErrorMCP as exc:
+                return ToolResult(status="error", error_code="mcp_connection", output={"detail": str(exc)})
+            except (OSError, ValueError) as exc:
+                return ToolResult(status="denied", error_code="mcp_denied", output={"detail": str(exc)})
         entry = self._tools.get(name)
         if entry is None:
             return ToolResult(status="denied", error_code="unknown_tool")
         schema, function = entry
         try:
             validated = schema.model_validate(arguments)
+            if name == "run_command":
+                _, needs_approval = command_risk(validated.command)
+                if needs_approval and not approved_command:
+                    return ToolResult(status="denied", error_code="command_approval_required")
             output = function(self._policy, **validated.model_dump())
             return ToolResult(status="success", output=output)
         except ValidationError as exc:

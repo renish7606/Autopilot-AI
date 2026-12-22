@@ -7,11 +7,9 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .agent import _resolve_read_scope, _resolve_search_scope
-from .contracts import PlanStep
+from .agent import execute_steps, tool_step
 from .policy import PathPolicy, PolicyError
-from .tools import ToolArgumentsError, ToolRegistry
-from .verifier import verify_copied_file, verify_file_contents, verify_file_search
+from .tools import ToolRegistry
 
 
 @dataclass(frozen=True)
@@ -57,54 +55,29 @@ def run_file_workflow(
         return None
 
     observations: list[dict[str, Any]] = []
-    try:
-        search_arguments = _resolve_search_scope(
-            policy,
-            {"path": workflow.source_folder, "root_index": 0, "query": "", "match_mode": "exact", "extensions": [workflow.extension], "max_results": 100},
-        )
-        search_arguments = registry.validate_arguments("search_files", search_arguments)
-    except (PolicyError, ToolArgumentsError, OSError, RuntimeError, ValueError) as exc:
-        return {"status": "denied", "goal": goal, "message": f"Search folder rejected: {exc}", "workflow": "react_file_filter_copy"}
+    search = tool_step("search_files", {"path": workflow.source_folder, "root_index": 0,
+                                         "extensions": [workflow.extension], "max_results": 100})
+    found = execute_steps(goal, policy, registry, [search], "react_bounded")
+    if "tool_result" not in found:
+        return found
+    observations.append({"action": "search_files", **found})
+    if found["status"] != "completed":
+        return _report(goal, found["status"], observations,
+                       "Search failed or was incomplete, so no files were copied.")
 
-    roots = [policy.approved_roots[search_arguments["root_index"]]]
-    search_result = registry.execute("search_files", search_arguments)
-    search_verification = verify_file_search(
-        search_result, roots, "", "exact", search_arguments["max_results"], search_arguments["extensions"]
-    )
-    observations.append({
-        "action": "search_files",
-        "tool_result": search_result.model_dump(),
-        "verification": search_verification.model_dump(),
-    })
-    if search_result.status != "success":
-        return _report(goal, "failed", observations, "The file search failed or could not be independently verified.")
-    if search_result.output.get("complete") is not True:
-        return _report(goal, "partially_completed", observations, "The search or its independent verification was incomplete, so no files were copied.")
-    if not search_verification.passed:
-        return _report(goal, "failed", observations, "The file search failed or could not be independently verified.")
-
+    matches = found["tool_result"]["output"]["matches"]
     selected: list[tuple[Path, int]] = []
-    for match_path in search_result.output.get("matches", []):
-        try:
-            read_arguments = _resolve_read_scope(policy, {"path": match_path, "root_index": 0, "max_characters": 50000, "page_number": None})
-            read_arguments = registry.validate_arguments("read_file_contents", read_arguments)
-            file_path = policy.resolve_path(read_arguments["path"], read_arguments["root_index"])
-        except (PolicyError, ToolArgumentsError, OSError, RuntimeError, ValueError) as exc:
-            return _report(goal, "failed", observations, f"A search result could not be safely resolved for reading: {exc}")
-        read_result = registry.execute("read_file_contents", read_arguments)
-        read_verification = verify_file_contents(read_result, file_path, read_arguments["max_characters"], None)
-        observations.append({
-            "action": "read_file_contents",
-            "path": str(file_path),
-            "tool_result": read_result.model_dump(),
-            "verification": read_verification.model_dump(),
-        })
-        if read_result.status != "success" or not read_verification.passed:
-            return _report(goal, "partially_completed" if selected else "failed", observations, f"Could not independently verify reading {file_path}; stopped the workflow.")
-        if read_result.output.get("truncated"):
-            return _report(goal, "partially_completed", observations, f"The contents of {file_path} exceeded the read limit; no files were copied because its full contents could not be checked.")
-        if workflow.phrase.casefold() in read_result.output.get("content", "").casefold():
-            selected.append((file_path, read_arguments["root_index"]))
+    for match_path in matches:
+        read = tool_step("read_file_contents", {"path": match_path, "max_characters": 50000})
+        inspected = execute_steps(goal, policy, registry, [read], "react_bounded")
+        observations.append({"action": "read_file_contents", "path": match_path, **inspected})
+        if inspected["status"] != "completed":
+            return _report(goal, "partially_completed", observations, f"Could not verify reading {match_path}.")
+        output = inspected["tool_result"]["output"]
+        if output.get("truncated"):
+            return _report(goal, "partially_completed", observations, f"{match_path} exceeded the read limit. No files were copied.")
+        if workflow.phrase.casefold() in output["content"].casefold():
+            selected.append((Path(match_path), inspected["plan"]["arguments"]["root_index"]))
 
     destination_text = workflow.destination_folder.replace("\\", "/")
     primary_name = policy.approved_root.name
@@ -139,6 +112,7 @@ def run_file_workflow(
         planned_actions.append({"action": "copy_file", "source": str(source), "destination": str(destination / source.name)})
     if not approved and planned_actions:
         report = _report(goal, "approval_required", observations, "The matching files are ready to copy. Review the planned changes, then rerun with --approve.")
+        report["approved_roots"] = [str(root) for root in policy.approved_roots]
         report["planned_actions"] = planned_actions
         report["plan"] = {
             "step_id": "react-mutation",
@@ -150,44 +124,52 @@ def run_file_workflow(
         }
         return report
 
-    if selected and planned_actions and not destination.exists():
-        try:
-            destination.mkdir()
-        except OSError as exc:
-            return _report(goal, "failed", observations, f"Could not create destination folder: {exc}")
-        observations.append({"action": "create_directory", "path": str(destination), "verified": destination.is_dir()})
-        if not destination.is_dir():
-            return _report(goal, "failed", observations, "Destination folder creation could not be verified.")
+    return apply_copies(goal, policy, registry, planned_actions, observations)
 
-    for source, source_root_index in selected:
-        destination_file = destination / source.name
-        try:
-            source_relative = str(source.relative_to(policy.approved_roots[source_root_index]))
-            destination_relative_text = str(destination_file.relative_to(policy.approved_root))
-            copy_arguments = registry.validate_arguments("copy_file", {
-                "source_path": source_relative,
-                "destination_path": destination_relative_text,
-                "source_root_index": source_root_index,
-            })
-            source_path = policy.resolve_path(copy_arguments["source_path"], source_root_index)
-            target_path = policy.resolve_new_path(copy_arguments["destination_path"])
-        except (PolicyError, ToolArgumentsError, OSError, RuntimeError, ValueError) as exc:
-            prior_mutation = any(item.get("action") in {"create_directory", "copy_file"} for item in observations)
-            return _report(goal, "partially_completed" if prior_mutation else "denied", observations, f"Copy path rejected: {exc}")
-        copy_result = registry.execute("copy_file", copy_arguments)
-        copy_verification = verify_copied_file(copy_result, source_path, target_path)
-        observations.append({
-            "action": "copy_file",
-            "source": str(source_path),
-            "destination": str(target_path),
-            "tool_result": copy_result.model_dump(),
-            "verification": copy_verification.model_dump(),
-        })
-        if copy_result.status != "success" or not copy_verification.passed:
-            prior_mutation = any(item.get("action") in {"create_directory", "copy_file"} for item in observations[:-1])
-            return _report(goal, "partially_completed" if prior_mutation else "failed", observations, f"Copying {source_path.name} failed or did not verify; stopped the workflow.")
 
-    return _report(goal, "completed", observations, f"Inspected {len(search_result.output.get('matches', []))} file(s); copied {len(selected)} file(s) containing '{workflow.phrase}'.")
+def apply_copies(goal: str, policy: PathPolicy, registry: ToolRegistry,
+                 actions: list[dict[str, str]], observations: list[dict[str, Any]]) -> dict[str, Any]:
+    """Execute only reviewed destinations and verified source identities."""
+    sources = {entry["path"]: entry for entry in observations if entry["action"] == "read_file_contents"}
+    steps = []
+    try:
+        for action in actions:
+            if action["action"] == "create_directory":
+                folder = str(Path(action["path"]).relative_to(policy.approved_root))
+                policy.resolve_new_path(folder)
+                steps.append(tool_step("create_directory", {"path": folder}))
+                continue
+            entry = sources[action["source"]]
+            args = entry["plan"]["arguments"]
+            source = policy.resolve_path(args["path"], args["root_index"])
+            target = str(Path(action["destination"]).relative_to(policy.approved_root))
+            if str(source) != action["source"] or policy.resolve_path(target).exists():
+                raise PolicyError("A reviewed path changed or a destination already exists.")
+            if not source.is_file() or _digest(source) != entry["tool_result"]["output"]["sha256"]:
+                raise PolicyError(f"{source.name} changed since inspection. Please run the search again.")
+            steps.append(tool_step("copy_file", {"source_path": args["path"],
+                         "source_root_index": args["root_index"], "destination_path": target}))
+    except (OSError, ValueError, KeyError) as exc:
+        return _report(goal, "denied", observations, f"Copy preflight failed. {exc}")
+
+    log = list(observations)
+    for i, (step, action) in enumerate(zip(steps, actions)):
+        result = execute_steps(goal, policy, registry, [step], "react_bounded", resolved=True, approved=True)
+        log.append({**action, **result})
+        if result["status"] != "completed":
+            return _report(goal, "partially_completed" if i else "failed", log,
+                           "A file operation failed verification. Stopped the workflow.")
+    count = sum(step.tool_name == "copy_file" for step in steps)
+    return _report(goal, "completed", log, f"Inspected {len(sources)} file(s) and copied {count} matching file(s).")
+
+
+def _digest(source: Path) -> str:
+    import hashlib
+    digest = hashlib.sha256()
+    with source.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _report(goal: str, status: str, observations: list[dict[str, Any]], summary: str) -> dict[str, Any]:
