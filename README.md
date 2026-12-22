@@ -39,17 +39,19 @@ AutoPilot AI is a local-first Windows agent that performs bounded computer tasks
 
 Each task follows the same safety-oriented flow:
 
-1. Interpret the request with the deterministic planner or ask the local Ollama model to propose a plan.
+1. Auto mode handles familiar tasks directly. General questions and named document summaries use a local model without granting it tools. More complex workflows can use LangGraph with Ollama.
 2. Validate the plan and its arguments against the supported tools and policies.
 3. Request approval for operations that launch apps, change files, run higher-risk commands, or control the desktop.
 4. Execute the registered tool.
 5. Independently check the result and report completion only when verification passes.
 
-Ollama proposes plans; it does not execute actions or bypass deterministic validation. The project uses one local model at a time.
+The CLI and dashboard default to **Auto**. Direct commands such as “Find PDFs” work with Ollama offline. **Heuristic** forces deterministic parsing. **Ollama** compares a local model proposal against the deterministic plan and falls back if they differ. **LangGraph** lets the model select one tool at a time. A model answer alone cannot mark an action completed.
+
+All modes use the shared step executor in [agent.py](autopilot_ai/agent.py). It derives risk from validated arguments, checks paths, executes registered tools, and verifies each result. Local greetings and help return an answer without claiming a tool ran.
 
 ```mermaid
 flowchart LR
-    A[Task request] --> B[Heuristic or local LLM planner]
+    A[Task request] --> B[Auto router or selected planner]
     B --> C[Intent and argument validation]
     C --> D{Approval required?}
     D -->|Yes| E[User reviews and approves]
@@ -63,7 +65,8 @@ flowchart LR
 
 | Capability | Current behavior |
 | --- | --- |
-| File search | Recursively searches filenames under the workspace and approved directories; supports names and extensions such as PDF, DOCX, and images. It does not search document contents. |
+| File search | Recursively searches filenames under the workspace and approved directories; supports names and extensions such as PDF, DOCX, and images. Use “Find files about travel” for indexed content. |
+| Semantic search | Install the local embedding model with **ollama pull nomic-embed-text**. Use **Index workspace** to index supported documents from approved folders. Snippets are checked against the current files. |
 | Directory listing | Lists immediate entries in the primary workspace. |
 | File reading | Reads supported text and code formats and extracts text from PDFs. Results are size-limited and checked against a fresh disk read. |
 | PDF viewing | Opens an approved PDF with the Windows default PDF application. Requires approval and verifies that the active window title identifies the PDF. Say **Read filename.pdf** to extract its text instead. |
@@ -71,9 +74,9 @@ flowchart LR
 | Browser | Opens public HTTP/HTTPS pages in a fresh, headless Playwright session and returns visible page text. It does not use your regular browser profile or sign-in. |
 | Web search | Searches public web providers through the free DDGS package. No API key is required; internet access is. |
 | Windows desktop | Reads the foreground window through UI Automation, with a screenshot fallback. One explicitly requested mouse or keyboard action is available with approval. |
-| Application launch | Launches supported installed Windows applications. The first launch requires approval; a successful app approval is saved locally. |
+| Application launch | Launches supported installed Windows applications. Use **Allow once** or explicitly save permission for direct launches without arguments. Model-selected launches always require review. |
 | Command runner | Runs commands from an approved working directory. A small set of inspection commands runs without approval; other commands require approval and are subject to command-pattern checks. |
-| Task history | Stores task history locally in SQLite. Interactive CLI sessions can retain temporary numbered-result context while the process is running. |
+| Task history | Stores task history locally in SQLite. Resume file selections and numbered results in the dashboard or with CLI --resume. |
 
 Multi-step file workflows are bounded. They verify each step and stop when a required step fails. This is not yet a general-purpose agent that can dynamically use every tool for arbitrary workflows.
 
@@ -129,7 +132,7 @@ $env:AUTOPILOT_MODEL = "qwen2.5:0.5b"
 python -m autopilot_ai.cli "Show me the files in this folder" --planner ollama
 ~~~
 
-The planner defaults to **qwen2.5:0.5b** and connects to **http://127.0.0.1:11434**. Set AUTOPILOT_MODEL to select another model already installed in Ollama. If Ollama is unavailable or its plan does not match the validated intent, supported requests may use the deterministic fallback.
+The local model defaults to **qwen2.5:0.5b** and connects to **http://127.0.0.1:11434**. Set AUTOPILOT_MODEL to select another model already installed in Ollama. If Ollama is unavailable or its plan does not match the validated intent, supported requests may use the deterministic fallback.
 
 ### Example requests
 
@@ -159,17 +162,29 @@ python -m autopilot_ai.cli "Find files containing budget" --planner heuristic --
 
 A PDF request may ask for clarification if multiple approved files share the same name. Use its full path to identify the intended file.
 
+### Updating the semantic index
+
+Use **Index workspace** after adding, editing or removing documents. Each refresh scans the approved roots and hashes supported files up to 500 KB. It batches changed documents and skips extraction and embedding for unchanged files. The first refresh upgrades old entries. Fully scanned roots lose deleted entries. Unavailable or omitted roots retain their index data, and searches are restricted to currently approved roots.
+
+The index uses the configured embedding model, which defaults to **nomic-embed-text**. Changing **AUTOPILOT_EMBED_MODEL** selects a separate collection after restart. Refresh it before searching. The process caches up to 64 recent query vectors. Search results and permissions are checked on each request.
+
 ### Interactive CLI
 
-Start a conversation that retains short-term selection context until you exit:
+Start an interactive session with the deterministic planner.
 
 ~~~powershell
 python -m autopilot_ai.cli --interactive --planner heuristic
 ~~~
 
-When AutoPilot presents numbered file or folder matches, reply with a number or ordinal such as **the second one**. A selection identifies a path; it does not open or change that file. Type **exit** or **quit** to end the session.
+After a search, reply **the second one** to select a path, **Read the second one** to read it, or **Open it** after selecting a PDF to preview a viewer launch. A number in response to an ambiguous read continues the requested read. In interactive mode, type **approve** or **deny** to decide a pending operation. Type **exit** or **quit** to end the session.
 
-Task history is stored locally. View recent history or a specific session:
+A request like **Find text files and read the second one** goes directly through a verified search and read. Use **read the next one**, **read previous**, or **read it again** to continue. Type **show context** to see the current selection and numbers. An unrelated task starts a fresh selection. The dashboard keeps recent turns visible.
+
+**Summarize it** and **What does it say about expenses?** read and verify the selected file again before sending up to 6,000 characters to your local Ollama endpoint. The model receives no tools. Its answer can contain mistakes. If the model is unavailable, AutoPilot shows a verified excerpt. After a failed read, correct the file or folder access and type **retry**. This command only retries a file read.
+
+SQLite stores up to 500 file choices per session, the selected path, pending file choice and failed read path. Every new read checks the current approved directories. **Forget context** clears these choices. The separate local task history still contains past tool inputs and outputs, which may include file contents. Pending approvals and folder clarifications expire when the process ends.
+
+View recent history or a specific session with these commands.
 
 ~~~powershell
 python -m autopilot_ai.cli --history
@@ -184,7 +199,7 @@ python -m autopilot_ai.cli --interactive --planner heuristic --resume SESSION_ID
 
 ### Approve a planned operation
 
-Review the plan before approving it. For CLI tasks, repeat the request with **--approve**:
+Use **--interactive** to approve a specific stored operation. A new task discards the preview. The one-shot **--approve** flag authorizes deterministic actions in a fresh run, including a new search for a file batch. It cannot pre-authorize model-selected operations.
 
 ~~~powershell
 # Preview first
@@ -197,7 +212,9 @@ python -m autopilot_ai.cli "Create folder reports" --planner heuristic --approve
 python -m autopilot_ai.cli "Open C:\Users\ASUS\Downloads\Renish_Resume.pdf" --planner heuristic --approve
 ~~~
 
-In the dashboard, use the approval control shown for the pending operation.
+The dashboard displays the validated arguments and reviewed paths. **Allow once** resumes the stored operation without replanning. **Deny** revokes the request on the server. Each request is single-use, bound to its session and connection, and expires after five minutes. A changed set of roots invalidates the preview. A reviewed copy batch checks source digests and never adds newly discovered files.
+
+**Always allow this app** saves a direct application launch permission after a verified launch. Existing saved permissions remain in effect. Approved shell commands can run with your Windows account privileges. Automatic inspection is restricted to specific commands and arguments. LangGraph cannot invoke general shell commands.
 
 ## Run the dashboard
 
@@ -210,7 +227,93 @@ Build the frontend, then start the local server:
 python -m autopilot_ai.web
 ~~~
 
-Open **http://localhost:8000**.
+Open **http://localhost:8000**. If the local server is already running, refresh the page after rebuilding.
+
+### Using the dashboard
+
+- Start with **Auto** or choose a planner in the prompt box. **Quick actions** and the four starter buttons fill in an editable prompt. Press **Enter** to send or **Shift+Enter** for a new line.
+- Use **Search sessions** to filter recent sessions by their latest task. Select a session to continue it. Use **New session** for a fresh conversation.
+- Review the target, arguments and risk before choosing **Allow once** or **Deny**. You can draft another prompt while a decision is pending. Sending and switching sessions wait for that decision.
+- Open **Inspector** to check the latest tool output or verification evidence. The sidebar and inspector open as drawers on narrow screens. Use **Escape** to close a drawer.
+- **Connected** indicates the browser connection to the local agent. The **Ollama** indicator checks both the service and the configured model. When offline, click **Start** beside Ollama to launch the installed Ollama server on the standard loopback port. This does not install a model or configure startup. **Reconnect** retries the agent connection without resending your task. If a connection drops mid-task, check history before repeating it.
+- Use **Index workspace** to update semantic search across approved folders. Expand any indexing issues to see the reported errors.
+
+### Questions and documents in Auto mode
+
+- **What is machine learning?** asks the local model directly. The model has no live data or access to your desktop during a chat answer.
+- **Read PDF Interview_Prep at Downloads** looks for Interview_Prep.pdf in an approved Downloads folder. **Summarize Interview_Prep.pdf** and **Summarize it** use a verified read. A preview remains available if the model is unavailable.
+- **Open https://example.com and summarize the page** uses the verified public page text. Scores are quoted from matching excerpts where available. A blocked site, an unreadable scorecard or outdated data can prevent a live answer.
+- **Open Amazon, search for laptops under ₹60,000, compare the top five and prepare an Excel sheet** uses public search snippets for amazon.in. The comparison covers matching advertised prices, without ranking product quality or confirming checkout prices. If five distinct product links have clear prices, AutoPilot can preview comparison.xlsx through the Excel tool. Otherwise it reports what it could confirm.
+- **Minimize window "Chrome"** can resolve a unique partial title for approval. Enable **Focus, minimize, maximize or restore** in the Windows connection first. When several titles match, use **List open windows** and provide the full title.
+
+### MCP connections
+
+AutoPilot hosts seven bundled local MCP servers using the official Python SDK over stdio. All start disabled. The same saved permissions apply to the dashboard and CLI. Run the normal Python dependency install and frontend build after updating. Git needs a trusted Git installation on PATH. Playwright needs the Chromium installation described above.
+
+1. Open **MCP connections** in the sidebar and select **Local Git**, **Playwright**, **Windows**, **Microsoft Office**, **GitHub**, **Gmail** or **Google Drive**. See [cloud setup](#optional-cloud-connections) for account access.
+2. For Git, enter the absolute path to a trusted repository under a currently approved folder. Leave it blank only when the workspace itself contains a .git directory. AutoPilot never searches parent folders for a repository. Linked worktrees, external configuration and repository-defined filters are unsupported.
+3. Select tools and choose **Enable connection**. Only read tools are preselected. **Test connection** starts the server, checks the tool catalog and pings the session. The Git test also checks the repository location.
+4. Try a prompt from the table. Direct requests work without Ollama. Use **Save permissions** to change the allowed tools or **Disable** to stop that connection. **Connection activity** shows the last 20 events in this process.
+
+| Prompt | Behavior |
+|---|---|
+| Show git status | Branch and working tree changes |
+| Show last 5 commits | Recent subjects, dates and short IDs. Choose 1 to 30 commits. |
+| Show git diff | Staged and unstaged changes, limited to 12 KB each |
+| Inspect page https://example.com | Title, headings and up to 4,000 characters of visible text |
+| List links on https://example.com | Up to 25 HTTP or HTTPS links |
+| Click link "About" on https://www.python.org/ | Requests approval to follow a unique same-host link in the same tab |
+| Fill "Search" with "docs" on https://www.python.org/ | Requests approval to preview a labeled text field and verify its value. The tab closes without submitting. |
+| List open windows | Show up to 60 visible top-level windows |
+| Inspect window "Calculator" | Show up to 60 control labels, excluding edit, document and password controls |
+| Minimize window "Calculator" | Request approval to minimize the window. Also supports Focus, Maximize and Restore. |
+| Check "Wrap text" in window "Editor" | Set an enabled standard Win32 checkbox. Use Uncheck to clear it. |
+| Read report.docx | Extract up to 12,000 characters from a Word, Excel or PowerPoint file |
+| Create report.docx with # Weekly review | Create a Word heading. Use additional lines for paragraphs. |
+| Append Follow up on Friday to report.docx as revised.docx | Add text to a copy |
+| Create budget.xlsx with Item,Cost; Hosting,99 | Create a workbook. Separate cells with commas and rows with semicolons or newlines. |
+| Set cell B2 in budget.xlsx to 45 as updated.xlsx | Change one cell on the active sheet in a copy |
+| Create plan.pptx with Plan \| Goals; Next \| Testing | Create two slides. Separate each title and body with a vertical bar. |
+
+**Windows** needs an interactive Windows session. Use the exact title shown by the list command. Titles must be unique. AutoPilot checks the title, process ID and window handle again after approval. Windows can restrict focus changes. Custom controls and elevated apps may be inaccessible.
+
+**Microsoft Office** works locally on saved files, even without desktop Office. Read and Open extract text from approved folders. Use quotes around paths with spaces. Every write requires approval and a new filename in the primary workspace. Append also works for spreadsheet rows and slides. Edits use a saved source in the workspace and stop if its contents change after preview. Check complex formatting and charts in the copy, as the file libraries may omit unsupported features. Excel inputs are literal values and formulas are never calculated. Files are limited to 10 MB and must use standard .docx, .xlsx or .pptx format. Encrypted files, macros and embedded objects are unsupported.
+
+Link and field labels depend on the target page. Each call uses a new script-free browser context. Sites requiring JavaScript, credentials, pop-ups or form submission may not work. Use non-sensitive sample text. The normal SQLite task history may include your inputs, diffs, page text, window titles, control labels and document contents. The connection activity log omits arguments and results.
+
+**Ready** means enabled and waiting. A task or test starts the selected server, which stays **Connected** until disabled, reconfigured, or idle for 120 seconds. After an error check the target and connection permissions and test again. AutoPilot never automatically replays a click or field preview. Configuration lives under **data/mcp/**. The dashboard accepts the bundled profiles only. It cannot install packages, run arbitrary server commands, or attach remote servers.
+
+### Optional cloud connections
+
+GitHub, Gmail and Google Drive use separate, read-only connections. Each runs locally and sends explicit requests to the selected provider. Enabling a connection does not sync data in the background. **Test connection** checks the API as well as local MCP discovery. A successful test does not guarantee access to every private item.
+
+**GitHub** works with public repositories without signing in. For private repositories, [create a fine-grained token](https://github.com/settings/personal-access-tokens/new) restricted to the repositories you need. Select read access for Issues and Pull requests as needed. Paste the token into **GitHub → Save token** in the dashboard. Keep credentials out of chat.
+
+**Gmail and Google Drive** each require a Google sign-in.
+
+1. In the [Google Cloud API library](https://console.cloud.google.com/apis/library), enable Gmail API or Google Drive API for your project.
+2. Configure the Google Auth Platform audience and consent screen. Add your account as a test user if the app is in testing.
+3. Under [Clients](https://console.cloud.google.com/auth/clients), create an OAuth client of type **Desktop app**. Download the client JSON and store it outside AutoPilot's workspace and approved folders.
+4. In **MCP connections**, select Gmail or Google Drive, choose that JSON file and click **Sign in with Google**. Finish consent in the browser within two minutes. Gmail requests [gmail.readonly](https://developers.google.com/workspace/gmail/api/auth/scopes) and Drive requests [drive.readonly](https://developers.google.com/workspace/drive/api/guides/api-specific-auth). These grants cover the account's readable mail or files. The dashboard tool checkboxes further restrict what AutoPilot can request.
+5. Select the tools to allow, click **Enable connection** and then **Test connection**. Repeat for the other service if desired.
+
+| Example request | Result |
+|---|---|
+| Show GitHub repo octocat/Hello-World | Description, default branch and star count |
+| List GitHub issues for octocat/Hello-World | Up to ten open issues from the first twenty issue and pull request entries |
+| List GitHub PRs for octocat/Hello-World | Up to ten open pull requests |
+| Read GitHub octocat/Hello-World#1 | Title, state and body for the specified number |
+| Search Gmail for is:unread | Up to five matching subjects, senders and message IDs |
+| Read Gmail message 18af123 | Message text without downloading attachments |
+| Summarize Gmail message 18af123 | A local summary of the message |
+| Draft a reply to Gmail message 18af123 | Proposed reply text in chat. AutoPilot never sends mail or creates a draft in Gmail. |
+| Search Google Drive for Budget | Up to ten file names and IDs |
+| Read Drive file 1abcXYZ | Read a Google Doc, Slides text, the first sheet of a spreadsheet, plain text, Markdown, CSV or JSON |
+| Summarize Drive file 1abcXYZ | A local summary of the extracted text |
+
+Replace the example IDs with IDs from search results. Reads work without Ollama. Summaries and drafts need your local Ollama model and use up to 6,000 characters. Review generated text before using it. Cloud results are limited to 12,000 characters and provider responses to 2 MB each. Cloud task history records the service, tool and status without the query or returned content. Live chat and the inspector display results.
+
+Windows Credential Manager stores the saved account credentials per user and project. **Disable** stops a connection and retains credentials. **Disconnect account** also deletes the saved credentials on this PC. To revoke provider access, remove the [GitHub token](https://github.com/settings/personal-access-tokens) or [Google app grant](https://myaccount.google.com/connections) at the provider.
 
 ### Frontend development mode
 
@@ -268,14 +371,23 @@ $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
 python -m pytest -ra
 ~~~
 
-The default suite includes unit tests and isolated filesystem tests. Optional integration tests use environment flags:
+The default suite includes unit tests, isolated filesystem tests, mocked LangGraph calls and WebSocket approval tests. Build the dashboard first to include the end-to-end approval test when browser tests are enabled. Optional integration tests use environment flags:
 
 ~~~powershell
+# Run the bundled MCP servers against temporary fixtures
+$env:AUTOPILOT_RUN_MCP_INTEGRATION = "1"
+$env:AUTOPILOT_RUN_BROWSER_INTEGRATION = "1"
+python -m pytest tests/test_mcp.py tests/test_office_windows.py tests/test_cloud.py tests/test_dashboard.py -v
+
+# Win32 integration on a separate hidden test desktop
+$env:AUTOPILOT_RUN_PRIVATE_DESKTOP = "1"
+python -m pytest tests/test_windows_desktop.py -v
+
 # Real Playwright test using local Chromium
 $env:AUTOPILOT_RUN_BROWSER_INTEGRATION = "1"
 python -m pytest tests/test_integration.py -v
 
-# Local Ollama integration; Ollama and the configured model must be available
+# Local Ollama integration requires the configured chat and embedding models
 $env:AUTOPILOT_RUN_OLLAMA_INTEGRATION = "1"
 python -m pytest tests/test_integration.py::test_live_ollama_plan_is_used_only_when_it_matches_intent -v
 
@@ -299,7 +411,7 @@ For a longer PowerShell walkthrough with sample files and verification commands,
 
 ## Known limitations
 
-- Search is filename-based; file-content search across arbitrary documents is not available.
+- Filename search scans directories. Semantic content search requires an index refresh after files change.
 - PDF text extraction does not include OCR for scanned or image-only pages.
 - Headless browser access can fail when sites block automation, require sign-in, or return an error response.
 - Public web search depends on internet connectivity and third-party provider availability.
