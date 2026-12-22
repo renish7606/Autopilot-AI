@@ -4,22 +4,41 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
+from threading import Lock
+from urllib.request import urlopen
+import time
 import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from contextlib import asynccontextmanager
+from typing import Literal
 from fastapi.middleware.cors import CORSMiddleware
 
 from autopilot_ai.agent import run_goal
+from autopilot_ai.approvals import resume_preview
 from autopilot_ai.approved_apps import load_approved_apps
 from autopilot_ai.approved_dirs import load_approved_dirs
 from autopilot_ai.conversation import ConversationSession
 from autopilot_ai.memory import TaskMemory
+from autopilot_ai.connectors import manager as mcp_runtime
+from autopilot_ai.connectors.catalog import SERVERS
+from autopilot_ai.connectors.manager import Settings
+from autopilot_ai.policy import PathPolicy
 
 
-app = FastAPI(title="Autopilot AI", version="0.1.0")
+@asynccontextmanager
+async def _lifespan(app):
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(mcp_runtime.manager.close)
+
+
+app = FastAPI(title="Autopilot AI", version="0.1.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
@@ -77,12 +96,16 @@ async def agent_ws(ws: WebSocket) -> None:
             message_type = message.get("type")
             if message_type == "run_goal":
                 await _handle_run_goal(ws, message)
-            elif message_type == "approve":
+            elif message_type in ("approve", "deny"):
                 await _handle_approval(ws, message)
             else:
                 await _send_event(ws, "error", message="Unsupported WebSocket message type.")
     except WebSocketDisconnect:
         return
+    finally:
+        for key, value in list(_pending_approvals.items()):
+            if value["owner"] is ws:
+                _pending_approvals.pop(key, None)
 
 
 async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
@@ -90,13 +113,12 @@ async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
     if not goal:
         await _send_event(ws, "error", message="A non-empty goal of at most 2000 characters is required.")
         return
-    planner = message.get("planner", "ollama")
-    if planner not in {"ollama", "heuristic", "langgraph"}:
-        await _send_event(ws, "error", message="Planner must be 'ollama', 'heuristic', or 'langgraph'.")
+    planner = message.get("planner", "auto")
+    if planner not in ("auto", "ollama", "heuristic", "langgraph"):
+        await _send_event(ws, "error", message="Choose Auto, Ollama, Heuristic or LangGraph.")
         return
-    approved = message.get("approved", False)
-    if not isinstance(approved, bool):
-        await _send_event(ws, "error", message="The approved field must be a boolean.")
+    if message.get("approved", False) is not False or "approval_id" in message:
+        await _send_event(ws, "error", message="Start a task without approval. Review the pending operation first.")
         return
     try:
         workspace = _resolve_workspace(message.get("workspace"))
@@ -111,43 +133,39 @@ async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
         return
     _active_sessions.add(session_id)
     _pending_approvals.pop(session_id, None)
-    await _send_event(ws, "session_created", session_id=session_id)
     try:
-        await _run_and_report(ws, session, goal, workspace, planner, approved)
+        await _send_event(ws, "session_created", session_id=session_id)
+        await _run_and_report(ws, session, goal, workspace, planner, False)
     finally:
         _active_sessions.discard(session_id)
 
 
 async def _handle_approval(ws: WebSocket, message: dict[str, Any]) -> None:
     session_id = message.get("session_id")
-    goal = _validate_goal(message.get("goal"))
-    if not isinstance(session_id, str) or not goal:
-        await _send_event(ws, "error", message="Approval requires the original goal and session ID.")
+    pending = _pending_approvals.get(session_id) if isinstance(session_id, str) else None
+    if (not pending or pending["owner"] is not ws or message.get("approval_id") != pending["id"]
+            or session_id in _active_sessions or session_id not in _sessions):
+        await _send_event(ws, "error", message="No matching operation is awaiting approval.")
         return
-    pending = _pending_approvals.get(session_id)
-    if pending is None or pending["goal"] != goal:
-        await _send_event(ws, "error", message="No matching operation is awaiting approval in this session.", session_id=session_id)
+    # Consume before the first await to prevent races or replay, including on failure.
+    del _pending_approvals[session_id]
+    if message["type"] == "deny":
+        await _send_event(ws, "approval_denied", session_id=session_id, message="Approval declined.")
         return
-    session = _sessions.get(session_id)
-    if session is None:
-        await _send_event(ws, "error", message="Unknown session.", session_id=session_id)
+    if time.monotonic() >= pending["expires"]:
+        await _send_event(ws, "error", message="Approval expired. Request a fresh preview.")
         return
-    if session_id in _active_sessions:
-        await _send_event(ws, "error", message="This session already has a task running.", session_id=session_id)
+    remember = message.get("remember_app", False)
+    if not isinstance(remember, bool):
+        await _send_event(ws, "error", message="Invalid permission choice.")
         return
-    try:
-        workspace = _resolve_workspace(pending["workspace"])
-    except (ValueError, OSError) as exc:
-        _pending_approvals.pop(session_id, None)
-        await _send_event(ws, "error", message=f"The approved workspace is no longer available: {exc}", session_id=session_id)
-        return
-
     _active_sessions.add(session_id)
     try:
-        await _run_and_report(
-            ws, session, goal, workspace, pending["planner"], approved=True,
-            approved_action=pending.get("plan") if pending["planner"] == "langgraph" else None,
-        )
+        workspace = _resolve_workspace(pending["workspace"])
+        await _run_and_report(ws, _sessions[session_id], pending["goal"], workspace,
+                              pending["planner"], remember, pending["preview"])
+    except (ValueError, OSError) as exc:
+        await _send_event(ws, "error", message=f"Could not resume the operation. {exc}")
     finally:
         _active_sessions.discard(session_id)
 
@@ -158,8 +176,8 @@ async def _run_and_report(
     goal: str,
     workspace: Path,
     planner: str,
-    approved: bool,
-    approved_action: dict[str, Any] | None = None,
+    remember_app: bool,
+    preview: dict[str, Any] | None = None,
 ) -> None:
     session_id = session.session_id
     await _send_event(ws, "task_started", goal=goal, session_id=session_id)
@@ -195,22 +213,17 @@ async def _run_and_report(
         return
 
     try:
-        approved_dirs = load_approved_dirs()
-
         def run_task(task_goal: str) -> dict[str, Any]:
-            if planner == "langgraph":
-                from autopilot_ai.langgraph_agent.runner import run_langgraph_goal
+            approved_dirs = load_approved_dirs()
+            if preview is not None:
+                return resume_preview(preview, workspace, approved_dirs, remember_app=remember_app)
+            return run_goal(task_goal, workspace, planner=planner, approved_dirs=approved_dirs)
 
-                return run_langgraph_goal(task_goal, workspace, approved=approved, approved_action=approved_action)
-            return run_goal(
-                task_goal,
-                workspace,
-                planner=planner,
-                approved_dirs=approved_dirs,
-                approved=approved,
-            )
-
-        report = await asyncio.to_thread(session.handle, goal, run_task)
+        if preview is None:
+            report = await asyncio.to_thread(session.handle, goal, run_task)
+        else:
+            report = await asyncio.to_thread(run_task, goal)
+            await asyncio.to_thread(session.record, goal, report)
     except Exception as exc:
         _pending_approvals.pop(session_id, None)
         await _send_event(ws, "error", message=str(exc), session_id=session_id)
@@ -219,19 +232,20 @@ async def _run_and_report(
     await _send_step_events(ws, report)
     status = report.get("status", "error")
     if status == "approval_required":
+        identifier = str(uuid.uuid4())
         _pending_approvals[session_id] = {
-            "goal": goal,
-            "workspace": str(workspace),
-            "planner": planner,
-            "plan": report.get("plan"),
+            "id": identifier, "expires": time.monotonic() + 300, "owner": ws,
+            "goal": goal, "workspace": str(workspace), "planner": planner, "preview": report,
         }
+        plan = report["plan"]
         await _send_event(
-            ws,
-            "approval_required",
-            goal=goal,
-            plan=report.get("plan"),
+            ws, "approval_required", goal=goal, plan=plan, approval_id=identifier,
+            workspace=str(workspace), resolved_path=report.get("resolved_path"),
+            resolved_source=report.get("resolved_source"),
             planned_actions=report.get("planned_actions", []),
-            message=report.get("message", report.get("summary", "")),
+            can_remember_app=(plan["tool_name"] == "launch_app" and not plan["arguments"].get("arguments")
+                              and report["planner"] != "langgraph_react"),
+            message=report.get("message", "Review this operation.") + " The request expires in five minutes.",
             session_id=session_id,
         )
     elif status == "clarification_required":
@@ -240,11 +254,11 @@ async def _run_and_report(
             ws,
             "clarification",
             goal=goal,
-            question=report.get("question", ""),
+            question=report.get("question") or report.get("summary", ""),
             candidates=report.get("candidates", []),
             session_id=session_id,
         )
-    elif status in {"completed", "partially_completed"}:
+    elif status in {"completed", "partially_completed", "candidate_selected", "answered"}:
         _pending_approvals.pop(session_id, None)
         await _send_event(ws, "task_completed", report=_serialize(report))
     else:
@@ -301,47 +315,147 @@ async def _send_step_events(ws: WebSocket, report: dict[str, Any]) -> None:
             )
 
 
-@app.get("/api/status")
-async def get_status() -> dict[str, Any]:
-    """Check whether the local Ollama executable responds."""
-    ollama_available = False
+_start_lock = Lock()
+_ollama_process = None
+
+
+def _model_status() -> dict:
+    """Check both the listener and the selected model without loading it."""
+    host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+    if "://" not in host:
+        host = "http://" + host
+    model = os.environ.get("AUTOPILOT_MODEL", "qwen2.5:0.5b")
+    names = None
     try:
-        result = await asyncio.to_thread(
-            subprocess.run,
-            ["ollama", "list"],
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
-        ollama_available = result.returncode == 0
-    except Exception:
+        with urlopen(f"{host}/api/tags", timeout=1.5) as response:
+            data = json.load(response)
+        names = {item["name"] for item in data["models"]}
+    except (ValueError, OSError, TypeError, KeyError):
         pass
-    return {
-        "status": "ok",
-        "ollama_available": ollama_available,
-        "workspace": str(DEFAULT_WORKSPACE),
-        "version": "0.1.0",
-    }
+    return {"ollama_available": names is not None, "model": model,
+            "model_ready": names is not None and (model in names or model + ":latest" in names)}
+
+
+@app.get("/api/status")
+def get_status() -> dict[str, Any]:
+    return {"status": "ok", **_model_status(), "workspace": str(DEFAULT_WORKSPACE), "version": "0.1.0"}
+
+
+def _start_ollama():
+    global _ollama_process
+    host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/").removeprefix("http://")
+    if host not in ("127.0.0.1:11434", "localhost:11434"):
+        raise HTTPException(400, "Start the server configured by OLLAMA_HOST yourself.")
+    with _start_lock:
+        if _model_status()["ollama_available"]:
+            return
+        if _ollama_process is None or _ollama_process.poll() is not None:
+            exe = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Ollama/ollama.exe"
+            if os.name != "nt" or not exe.is_absolute() or not exe.is_file():
+                raise HTTPException(400, "Start Ollama manually with ollama serve.")
+            env = {**os.environ, "OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_NO_CLOUD": "1"}
+            models = DEFAULT_WORKSPACE.parent / "down/models"
+            if models.is_dir():
+                env.setdefault("OLLAMA_MODELS", str(models))
+            try:
+                _ollama_process = subprocess.Popen([str(exe), "serve"], env=env, cwd=exe.parent,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW)
+            except OSError:
+                raise HTTPException(503, "Could not launch Ollama. Try running ollama serve.") from None
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if _model_status()["ollama_available"]:
+                return
+            if _ollama_process.poll() is not None:
+                break
+            time.sleep(.4)
+        raise HTTPException(503, "Ollama is still unavailable. Check whether ollama serve is running.")
+
+
+@app.post("/api/ollama/start")
+def start_ollama(request: Request) -> dict:
+    if request.headers.get("origin") not in _ALLOWED_ORIGINS or request.headers.get("x-autopilot-start") != "1":
+        raise HTTPException(403, "Use Start Ollama in the local dashboard.")
+    _start_ollama()
+    return get_status()
+
+
+def _check_mcp_request(request: Request) -> None:
+    # Require both a trusted browser origin and a non-simple request for changes.
+    if request.headers.get("origin") not in _ALLOWED_ORIGINS or request.headers.get("x-autopilot-mcp") != "1":
+        raise HTTPException(status_code=403, detail="Use the local MCP connections panel.")
+
+
+def _mcp_policy():
+    return PathPolicy(DEFAULT_WORKSPACE, load_approved_dirs())
+
+
+McpServer = Literal["git", "playwright", "windows", "office", "github", "gmail", "drive"]
+CloudServer = Literal["github", "gmail", "drive"]
+
+
+@app.post("/api/mcp/{server}/account")
+async def connect_account(request: Request, server: CloudServer) -> dict:
+    _check_mcp_request(request)
+    # Avoid request validation errors echoing credentials to the dashboard.
+    try:
+        raw = bytearray()
+        async for block in request.stream():
+            raw.extend(block)
+            if len(raw) > 16384:
+                raise ValueError
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise HTTPException(400, "Invalid account details.") from None
+    try:
+        await asyncio.to_thread(mcp_runtime.manager.set_account, server, data)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    return mcp_runtime.manager.describe(server)
+
+
+@app.delete("/api/mcp/{server}/account")
+def disconnect_account(request: Request, server: CloudServer) -> dict:
+    _check_mcp_request(request)
+    try:
+        mcp_runtime.manager.set_account(server, None)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    return mcp_runtime.manager.describe(server)
+
+
+@app.get("/api/mcp")
+def mcp_connections() -> dict:
+    return {"servers": [mcp_runtime.manager.describe(name) for name in SERVERS]}
+
+
+@app.put("/api/mcp/{server}")
+def configure_mcp(request: Request, server: McpServer, settings: Settings) -> dict:
+    _check_mcp_request(request)
+    try:
+        mcp_runtime.manager.configure(server, settings, _mcp_policy() if settings.enabled else None)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return mcp_runtime.manager.describe(server)
+
+
+@app.post("/api/mcp/{server}/test")
+def test_mcp_connection(request: Request, server: McpServer) -> dict:
+    _check_mcp_request(request)
+    try:
+        mcp_runtime.manager.test(server, _mcp_policy())
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return mcp_runtime.manager.describe(server)
 
 
 @app.get("/api/sessions")
 async def list_sessions() -> dict[str, list[dict[str, Any]]]:
     """Summarize recently active task sessions."""
-    history = await asyncio.to_thread(_memory.get_recent_sessions_history, 50)
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for entry in history:
-        session_id = entry.get("session_id", "unknown")
-        grouped.setdefault(session_id, []).append(entry)
-    return {
-        "sessions": [
-            {
-                "session_id": session_id,
-                "task_count": len(entries),
-                "last_goal": entries[-1].get("goal", ""),
-            }
-            for session_id, entries in grouped.items()
-        ]
-    }
+    return {"sessions": await asyncio.to_thread(_memory.session_summaries)}
 
 
 @app.get("/api/sessions/{session_id}/history")
@@ -396,11 +510,21 @@ def _validate_goal(value: Any) -> str | None:
     return goal
 
 
+def _cache_session(session: ConversationSession) -> ConversationSession:
+    # Inactive file selections are recoverable from SQLite. Active tasks and
+    # pending approvals must keep their original session until they finish.
+    for key in list(_sessions):
+        if len(_sessions) < 64:
+            break
+        if key not in _active_sessions and key not in _pending_approvals:
+            _sessions.pop(key)
+    _sessions[session.session_id] = session
+    return session
+
+
 def _get_or_create_session(value: Any) -> ConversationSession:
     if value is None:
-        session = ConversationSession(_memory)
-        _sessions[session.session_id] = session
-        return session
+        return _cache_session(ConversationSession(_memory))
     if not isinstance(value, str):
         raise ValueError("Session ID must be a UUID string.")
     try:
@@ -408,12 +532,10 @@ def _get_or_create_session(value: Any) -> ConversationSession:
     except ValueError as exc:
         raise ValueError("Session ID must be a valid UUID.") from exc
     if session_id in _sessions:
-        return _sessions[session_id]
-    if not _memory.has_session(session_id):
-        raise ValueError("Unknown session ID.")
-    session = ConversationSession(_memory, session_id)
-    _sessions[session_id] = session
-    return session
+        session = _sessions.pop(session_id)
+        _sessions[session_id] = session
+        return session
+    return _cache_session(ConversationSession(_memory, session_id))
 
 
 def _resolve_workspace(value: Any) -> Path:
