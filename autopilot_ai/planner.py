@@ -4,8 +4,11 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from .contracts import PlanStep, TaskPlan
 from .policy import PolicyError, command_risk
@@ -26,6 +29,8 @@ class ModelPlannerError(RuntimeError):
 
 
 _FILE_TYPE_EXTENSIONS = {
+    "text": [".txt"],
+    "text files": [".txt"],
     "pdf": [".pdf"],
     "pdfs": [".pdf"],
     "pdf file": [".pdf"],
@@ -157,11 +162,7 @@ def _plan_desktop_action(goal: str) -> PlanStep | None:
 
 
 def plan_goal(goal: str) -> PlanStep:
-    """Map a narrow file-listing request to a typed tool call.
-
-    This starter planner deliberately supports one safe intent until the local
-    model adapter and its measured hardware profile are ready.
-    """
+    """Map one explicit request to a bounded tool plan."""
     normalized = " ".join(goal.casefold().replace("_", " ").split())
     desktop_step = _plan_desktop_action(goal)
     if desktop_step is not None:
@@ -461,7 +462,7 @@ def plan_goal(goal: str) -> PlanStep:
     ))
     file_intent = any(word in normalized for word in ("file", "files", "folder", "directory"))
     if not (list_intent and file_intent):
-        raise PlanningError("This first phase supports requests to list files in the approved workspace.")
+        raise PlanningError("Could not identify a supported operation. Try “Find PDFs” or “Show files”.")
     return PlanStep(
         step_id="step-1",
         description="List entries in the approved workspace.",
@@ -474,7 +475,11 @@ def plan_goal(goal: str) -> PlanStep:
 
 
 def plan_goal_steps(goal: str) -> list[PlanStep]:
-    """Plan up to three explicitly joined, individually supported read-only actions."""
+    """Plan up to three explicitly joined actions. Each change needs authorization."""
+    # Selected result paths are quoted by ConversationSession. Words in a file
+    # name must never become a second command.
+    if re.fullmatch(r'(?:read|open)\s+"[^"]+"', goal.strip(), re.I):
+        return [plan_goal(goal)]
     clauses = [part.strip(" ,.;") for part in re.split(r"\s+(?:and then|then)\s+|\s*,\s*then\s+", goal, flags=re.IGNORECASE)]
     if len(clauses) == 1:
         # Plain “and” is accepted only when the second clause clearly starts a new action.
@@ -488,42 +493,68 @@ def plan_goal_steps(goal: str) -> list[PlanStep]:
 
 
 def _request_ollama_plan(goal: str, schema: dict, system: str, timeout_seconds: float) -> str:
+    return request_ollama_chat(goal, system, timeout_seconds, schema=schema)
+
+
+def request_ollama_chat(goal: str, system: str, timeout_seconds: float, *, schema: dict | None = None,
+                        local_only: bool = False) -> str:
+    """Perform a single bounded chat request with no tools attached."""
     model = os.environ.get("AUTOPILOT_MODEL", "qwen2.5:0.5b")
     base_url = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
     payload = {
         "model": model,
         "stream": False,
-        "format": schema,
+        **({"format": schema} if schema is not None else {}),
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": goal},
         ],
-        "options": {"temperature": 0, "num_ctx": 2048},
+        "options": {"temperature": 0, "num_ctx": 2048} if schema is not None else {"temperature": 0, "num_ctx": 4096, "num_predict": 300},
     }
-    request = Request(
-        f"{base_url}/api/chat",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    if local_only:
+        import httpx
+
+        if "://" not in base_url:
+            base_url = "http://" + base_url
+
+        if (not re.fullmatch(r"https?://(?:127\.0\.0\.1|\[::1\]|localhost)(?::\d{1,5})?", base_url, re.I)
+                or re.search(r"(?:-|:)cloud\b", model, re.I)):
+            raise ModelPlannerError("Private content requires a local model.")
+        try:
+            response = httpx.post(f"{base_url}/api/chat", json=payload, timeout=timeout_seconds,
+                                  trust_env=False, follow_redirects=False)
+            response.raise_for_status()
+            response_data = response.json()
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+            raise ModelPlannerError("The local model could not answer.") from None
+    else:
+        request = Request(
+            f"{base_url}/api/chat",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=timeout_seconds) as response:
+                response_data = json.loads(response.read().decode("utf-8"))
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+            detail_text = f" Response: {detail}" if detail else ""
+            raise ModelPlannerError(
+                f"Ollama API returned HTTP {exc.code} for model {model} at {base_url}.{detail_text}"
+            ) from exc
+        except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            raise ModelPlannerError(
+                f"Could not get a response from local Ollama ({model} at {base_url}): {exc}. "
+                "Start Ollama and ensure the model is available."
+            ) from exc
     try:
-        with urlopen(request, timeout=timeout_seconds) as response:
-            response_data = json.loads(response.read().decode("utf-8"))
-    except HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace").strip()
-        detail_text = f" Response: {detail}" if detail else ""
-        raise ModelPlannerError(
-            f"Ollama API returned HTTP {exc.code} for model {model} at {base_url}.{detail_text}"
-        ) from exc
-    except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-        raise ModelPlannerError(
-            f"Could not get a plan from local Ollama ({model} at {base_url}): {exc}. "
-            "Start Ollama and ensure the model is available."
-        ) from exc
-    try:
-        return response_data["message"]["content"]
+        content = response_data["message"]["content"]
+        if not isinstance(content, str) or not content.strip():
+            raise ModelPlannerError("Ollama returned no text.")
+        return content
     except (KeyError, TypeError) as exc:
-        raise ModelPlannerError("Ollama response did not contain plan content.") from exc
+        raise ModelPlannerError("Ollama response did not contain message content.") from exc
 
 
 def plan_with_ollama_steps(goal: str, available_tools: tuple[str, ...], timeout_seconds: float = 90) -> list[PlanStep]:
@@ -596,8 +627,32 @@ def plan_with_ollama_steps(goal: str, available_tools: tuple[str, ...], timeout_
     return normalized
 
 
+class FilenameIntent(BaseModel):
+    """A compact extraction schema for small local models in explicit Ollama mode."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    query: str = Field(min_length=1, max_length=200)
+    match_mode: Literal["exact", "contains"]
+
+
 def plan_with_ollama(goal: str, available_tools: tuple[str, ...], timeout_seconds: float = 90) -> PlanStep:
-    """Single-step compatibility wrapper around the structured multi-step planner."""
+    """Request just the variable arguments for a simple filename search."""
+    if "search_files" in available_tools and re.fullmatch(
+        r"(?:please\s+)?(?:find|locate|search for)\s+(?:files? (?:named|containing) )?[\w.-]+\.\w+",
+        goal.strip(), re.I,
+    ):
+        content = _request_ollama_plan(
+            goal, FilenameIntent.model_json_schema(),
+            "Extract the filename as query. Use exact when the user gives a full file name including extension.",
+            timeout_seconds,
+        )
+        try:
+            intent = FilenameIntent.model_validate_json(content)
+        except ValueError as exc:
+            raise ModelPlannerError("The local model returned invalid filename arguments.") from exc
+        return PlanStep(step_id="step-1", tool_name="search_files",
+                        description="Search approved folders for a filename.",
+                        arguments={"path": ".", **intent.model_dump(), "max_results": 100},
+                        expected_result="An independent filename scan matches the returned results.")
     steps = plan_with_ollama_steps(goal, available_tools, timeout_seconds)
     if len(steps) != 1:
         raise ModelPlannerError("The model returned multiple steps for a single-step planning request.")
