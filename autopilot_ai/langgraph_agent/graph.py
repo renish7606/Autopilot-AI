@@ -10,6 +10,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode
 
 from .state import AgentState
+from ..policy import PathPolicy
 
 MAX_ITERATIONS = 10
 
@@ -29,9 +30,8 @@ When finished, call finish with a concise summary grounded in tool observations.
 
 def build_graph(
     workspace: str,
-    approved: bool,
     model_name: str = "qwen2.5:0.5b",
-    approved_action: dict[str, Any] | None = None,
+    policy: PathPolicy | None = None,
     goal: str = "",
 ):
     """Build and compile an Ollama-backed ReAct graph with bounded iterations."""
@@ -39,9 +39,9 @@ def build_graph(
 
     from .tools_lc import make_tools
 
-    tools = make_tools(workspace, approved, approved_action, goal)
+    tools = make_tools(workspace, policy=policy, goal=goal)
     tool_node = ToolNode(tools, handle_tool_errors=True)
-    llm = ChatOllama(model=model_name, temperature=0).bind_tools(tools)
+    llm = ChatOllama(model=model_name, temperature=0, client_kwargs={"timeout": 60.0}).bind_tools(tools)
 
     def call_model(state: AgentState) -> dict[str, Any]:
         response = llm.invoke([SystemMessage(content=SYSTEM_PROMPT), *state["messages"]])
@@ -51,6 +51,18 @@ def build_graph(
             # the next operation and side effects cannot race each other.
             selected = next((call for call in calls if call.get("name") != "finish"), calls[0])
             response = response.model_copy(update={"tool_calls": [selected]})
+        for call in response.tool_calls:
+            if call.get("name") == "finish":
+                continue
+            duplicate = any(
+                old.get("name") == call.get("name") and old.get("args") == call.get("args")
+                for item in state["messages"] if isinstance(item, AIMessage)
+                for old in item.tool_calls
+            )
+            if duplicate:
+                # An unchanged observation cannot advance the plan. Prevent a
+                # second execution and do not treat model prose as completion.
+                return {"iterations": state["iterations"] + 1, "stalled": True}
         updates: dict[str, Any] = {
             "messages": [response],
             "iterations": state["iterations"] + 1,
@@ -63,7 +75,7 @@ def build_graph(
         return updates
 
     def route(state: AgentState) -> str:
-        if state.get("final_answer"):
+        if state.get("stalled") or state.get("final_answer"):
             return END
         if state["iterations"] >= MAX_ITERATIONS:
             return END
