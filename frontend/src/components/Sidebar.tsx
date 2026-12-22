@@ -1,119 +1,161 @@
-import { useCallback, useEffect, useState } from "react";
-import { Clock3, Folder, Plus, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Cpu, Database, Folder, FolderOpen, LoaderCircle, MessageSquare, Plus, RefreshCw, Search, X } from "lucide-react";
 import type { HistoryEntry, SessionInfo } from "../lib/types";
+import FlightMark from "./FlightMark";
+import McpPanel from "./McpPanel";
 
 interface SidebarProps {
+  refreshKey: number;
   activeSessionId: string | null;
+  busy: boolean;
   onNewSession: () => void;
   onSelectSession: (sessionId: string, history: HistoryEntry[]) => void;
+  onLoading: (loading: boolean) => void;
+  onClose: () => void;
 }
 
-async function getJson<T>(url: string): Promise<T> {
-  const response = await fetch(url, { headers: { Accept: "application/json" } });
-  if (!response.ok) throw new Error(`Request failed (${response.status}).`);
-  return response.json() as Promise<T>;
+interface Status { workspace: string; ollama_available: boolean; model: string; model_ready: boolean }
+interface IndexResult {
+  indexed_files: number; unchanged_files: number; removed_files: number; skipped_files: number;
+  total_chunks: number; error_count: number; errors: string[];
 }
 
-export default function Sidebar({ activeSessionId, onNewSession, onSelectSession }: SidebarProps) {
+async function api<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch("/api/" + url, init);
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null);
+    throw new Error(detail?.detail || "Request failed (" + response.status + ").");
+  }
+  return response.json();
+}
+
+export default function Sidebar(props: SidebarProps) {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [directories, setDirectories] = useState<string[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<Status | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState("");
+  async function startModel() {
+    setStarting(true);
+    setStartError("");
+    try {
+      setStatus(await api<Status>("ollama/start", { method: "POST", headers: { "X-AutoPilot-Start": "1" } }));
+    } catch (error) {
+      setStartError(error instanceof Error ? error.message : "Could not start Ollama.");
+    } finally { setStarting(false); }
+  }
+  const [filter, setFilter] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [error, setError] = useState("");
   const [loadingSession, setLoadingSession] = useState<string | null>(null);
   const [indexing, setIndexing] = useState(false);
-  const [indexResult, setIndexResult] = useState<string | null>(null);
+  const [result, setResult] = useState<IndexResult | null>(null);
+  const [indexError, setIndexError] = useState("");
 
-  const refresh = useCallback(async () => {
-    setError(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = controller.signal;
+    setError("");
+    api<{ sessions: SessionInfo[] }>("sessions", { signal })
+      .then(data => setSessions(data.sessions)).catch(() => { if (!signal.aborted) setError("Could not load sessions."); });
+    api<{ approved_dirs: string[] }>("approved-dirs", { signal })
+      .then(data => setDirectories(data.approved_dirs)).catch(() => { if (!signal.aborted) setError("Could not load folders."); });
+    return () => controller.abort();
+  }, [revision, props.refreshKey]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const load = () => {
+      if (!document.hidden) api<Status>("status", { signal }).then(setStatus).catch(() => { if (!signal.aborted) setStatus(null); });
+    };
+    load();
+    const timer = window.setInterval(load, 30000);
+    document.addEventListener("visibilitychange", load);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", load);
+    };
+  }, [revision]);
+
+  const selectSession = async (id: string) => {
+    props.onLoading(true);
+    setLoadingSession(id);
+    setError("");
     try {
-      const [sessionData, directoryData] = await Promise.all([
-        getJson<{ sessions: SessionInfo[] }>("/api/sessions"),
-        getJson<{ approved_dirs: string[] }>("/api/approved-dirs"),
-      ]);
-      setSessions(Array.isArray(sessionData.sessions) ? sessionData.sessions : []);
-      setDirectories(Array.isArray(directoryData.approved_dirs) ? directoryData.approved_dirs : []);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not load sidebar data.");
-    }
-  }, []);
-
-  useEffect(() => { void refresh(); }, [refresh]);
-
-  const selectSession = async (sessionId: string) => {
-    setLoadingSession(sessionId);
-    setError(null);
-    try {
-      const data = await getJson<{ history: HistoryEntry[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/history`);
-      onSelectSession(sessionId, Array.isArray(data.history) ? data.history : []);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not load session history.");
+      const data = await api<{ history: HistoryEntry[] }>("sessions/" + encodeURIComponent(id) + "/history");
+      props.onSelectSession(id, data.history);
+    } catch {
+      setError("Could not load session history. Try again.");
     } finally {
+      props.onLoading(false);
       setLoadingSession(null);
     }
   };
 
   const handleIndex = async () => {
     setIndexing(true);
-    setIndexResult(null);
+    setResult(null);
+    setIndexError("");
     try {
-      const response = await fetch("/api/rag/index", { method: "POST", headers: { Accept: "application/json" } });
-      const data = await response.json() as { indexed_files?: number; skipped_files?: number; total_chunks?: number; error_count?: number; detail?: string };
-      if (!response.ok) throw new Error(data.detail || `Index request failed (${response.status}).`);
-      const summary = `Indexed ${data.indexed_files ?? 0} files (${data.total_chunks ?? 0} chunks); skipped ${data.skipped_files ?? 0}.`;
-      setIndexResult(data.error_count ? `${summary} ${data.error_count} issue(s); check server response.` : summary);
+      setResult(await api<IndexResult>("rag/index", { method: "POST" }));
     } catch (cause) {
-      setIndexResult(cause instanceof Error ? cause.message : "Indexing failed. Check that the server and Ollama are running.");
+      setIndexError(cause instanceof Error ? cause.message : "Could not update the index.");
     } finally {
       setIndexing(false);
     }
   };
 
-  return (
-    <aside className="flex min-h-0 w-64 shrink-0 flex-col border-r border-zinc-800 bg-zinc-950">
-      <div className="flex items-center justify-between px-4 pb-3 pt-4">
-        <h2 className="text-xs font-medium uppercase tracking-wider text-zinc-500">Sessions</h2>
-        <button type="button" onClick={() => void refresh()} className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-white" aria-label="Refresh sessions and approved folders" title="Refresh">
-          <RefreshCw size={14} />
-        </button>
+  const filtered = sessions.filter(item => item.last_goal.toLowerCase().includes(filter.trim().toLowerCase()));
+  const sessionLabel = (goal: string) => goal.replace(/^(read|open) ".*[\\/]([^"\\/]+)"$/i, "$1 $2");
+  return <aside className="sidebar">
+    <div className="brand-row"><FlightMark/>AutoPilot <span>AI</span>
+      <button aria-label="Close sessions" className="icon-button mobile-close" onClick={props.onClose}><X size={18}/></button>
+    </div>
+    <div className="sidebar-tools">
+      <button className="new-session" disabled={props.busy} onClick={() => { setFilter(""); props.onNewSession(); }}>
+        <Plus size={17}/>New session
+      </button>
+      <label className="filter"><Search size={16}/>
+        <input type="search" aria-label="Search sessions" placeholder="Search sessions" value={filter} onChange={e => setFilter(e.target.value)}/>
+      </label>
+    </div>
+    <section className="session-list">
+      <div className="section-label">Recent sessions
+        <button onClick={() => setRevision(v => v + 1)} className="icon-button" aria-label="Refresh sessions and approved folders" title="Refresh"><RefreshCw size={14}/></button>
       </div>
-      <div className="px-3">
-        <button type="button" onClick={onNewSession} className="flex w-full items-center justify-center gap-2 rounded-md border border-zinc-700 px-3 py-2 text-sm text-zinc-200 hover:bg-zinc-800">
-          <Plus size={15} /> New Session
-        </button>
+      {error && <p role="alert">{error}</p>}
+      <div className="scroll">
+        {!filtered.length && !error && <p className="empty-note">{filter ? "No matching sessions" : "No sessions yet"}</p>}
+        {filtered.map(item => <button key={item.session_id} disabled={props.busy}
+          onClick={() => void selectSession(item.session_id)}
+          className="session-item" aria-current={props.activeSessionId === item.session_id ? "true" : undefined}>
+          {loadingSession === item.session_id ? <LoaderCircle size={15} className="animate-spin"/> : <MessageSquare size={15}/>}
+          <span className="truncate" title={item.last_goal}>{sessionLabel(item.last_goal) || "Untitled task"}</span>
+          <small title="Saved steps">{item.task_count}</small>
+        </button>)}
       </div>
-      {error && <p role="alert" className="mx-4 mt-3 text-xs text-red-400">{error}</p>}
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-5">
-        <div className="mt-4 space-y-1">
-          {sessions.length === 0 && <p className="px-2 py-2 text-xs text-zinc-600">No saved sessions yet.</p>}
-          {sessions.map((session) => (
-            <button key={session.session_id} type="button" disabled={loadingSession !== null} onClick={() => void selectSession(session.session_id)}
-              className={`w-full rounded-md px-2.5 py-2 text-left transition-colors hover:bg-zinc-900 disabled:opacity-60 ${activeSessionId === session.session_id ? "bg-zinc-800" : ""}`}>
-              <span className="block truncate text-xs text-zinc-200" title={session.last_goal}>{session.last_goal || "Untitled task"}</span>
-              <span className="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-600">
-                <Clock3 size={11} /> {session.task_count} {session.task_count === 1 ? "task" : "tasks"}
-                {loadingSession === session.session_id && <span className="ml-auto">Loading…</span>}
-              </span>
-            </button>
-          ))}
-        </div>
-        <div className="mt-7">
-          <h2 className="mb-2 flex items-center gap-2 px-2 text-xs font-medium uppercase tracking-wider text-zinc-500"><Folder size={13} /> Approved Roots</h2>
-          {directories.length === 0 && <p className="px-2 py-2 text-xs text-zinc-600">No approved folders.</p>}
-          <ul className="space-y-1">
-            {directories.map((directory) => <li key={directory} className="truncate rounded px-2 py-1 font-mono text-[11px] text-zinc-500" title={directory}>{directory}</li>)}
-          </ul>
-        </div>
-      </div>
-      <div className="border-t border-zinc-800 p-3">
-        <button
-          type="button"
-          onClick={() => void handleIndex()}
-          disabled={indexing}
-          className="w-full rounded border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-400 hover:border-zinc-600 hover:text-white disabled:opacity-50"
-        >
-          {indexing ? "Indexing approved files..." : "Index Workspace (RAG)"}
-        </button>
-        {indexResult && <p role="status" className="mt-2 break-words text-[10px] text-zinc-500">{indexResult}</p>}
-      </div>
-    </aside>
-  );
+    </section>
+    <section className="workspace scroll">
+      <div className="section-label">Workspace</div>
+      {status?.workspace && <div className="folder" title={status.workspace}><FolderOpen size={16}/><span className="truncate" dir="rtl"><bdi>{status.workspace}</bdi></span></div>}
+      {directories.map(path => <div className="folder" title={path} key={path}><Folder size={16}/><span className="truncate" dir="rtl"><bdi>{path}</bdi></span></div>)}
+      <button className="index-button" disabled={indexing} onClick={() => void handleIndex()} title="Refresh the semantic search index for all approved folders">
+        {indexing ? <LoaderCircle size={15} className="animate-spin"/> : <Database size={15}/>}
+        {indexing ? "Indexing files…" : "Index workspace"}
+      </button>
+      {indexError && <p role="alert">{indexError}</p>}
+      {result && <div role="status" className="index-result">Updated {result.indexed_files}, unchanged {result.unchanged_files}, removed {result.removed_files}, skipped {result.skipped_files}. {result.total_chunks} chunks.
+        {!!result.error_count && <details><summary>{result.error_count} indexing issues</summary>{result.errors?.map((error,i) => <p key={i}>{error}</p>)}</details>}
+      </div>}
+    </section>
+    <McpPanel folders={[...(status?.workspace ? [status.workspace] : []), ...directories]}/>
+    {status?.ollama_available && !status.model_ready && <p className="model-note">Model missing. Run <code>ollama pull {status.model}</code></p>}
+    {startError && !status?.ollama_available && <p className="model-note" role="alert">{startError}</p>}
+    <div className="model" title={status?.model}><Cpu size={17}/>Ollama
+      <span><i className={"light " + (status?.model_ready ? "online" : "")}/>{!status ? "Unknown" : status.model_ready ? "Online" : status.ollama_available ? "Missing model" : "Offline"}</span>
+      {status && !status.ollama_available && <button onClick={() => void startModel()} disabled={starting} aria-label="Start Ollama">{starting ? "Starting…" : "Start"}</button>}
+    </div>
+  </aside>;
 }

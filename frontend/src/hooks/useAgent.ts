@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentEvent, RunOptions } from "../lib/types";
+import type { AgentEvent, RunOptions, ApprovalHandler } from "../lib/types";
 
 const MAX_RECONNECTS = 5;
 const RECONNECT_DELAY_MS = 3000;
@@ -11,11 +11,11 @@ export interface AgentClient {
   currentSessionId: string | null;
   pendingApproval: AgentEvent | null;
   sendGoal: (goal: string, options?: RunOptions) => void;
-  sendApproval: (goal: string, sessionId: string) => void;
-  dismissApproval: () => void;
+  sendApproval: ApprovalHandler;
+  dismissApproval: ApprovalHandler;
   selectSession: (sessionId: string) => void;
   newSession: () => void;
-  appendEvent: (event: AgentEvent) => void;
+  reconnect: () => void;
 }
 
 function socketUrl(): string {
@@ -27,7 +27,12 @@ export function useAgent(): AgentClient {
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectCountRef = useRef(0);
-  const manuallyClosedRef = useRef(false);
+  const [attempt, setAttempt] = useState(0);
+  const busy = useRef(false);
+  const reconnect = useCallback(() => {
+    reconnectCountRef.current = 0;
+    setAttempt(value => value + 1);
+  }, []);
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [isConnected, setIsConnected] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
@@ -35,15 +40,14 @@ export function useAgent(): AgentClient {
   const [pendingApproval, setPendingApproval] = useState<AgentEvent | null>(null);
 
   const appendEvent = useCallback((event: AgentEvent) => {
-    setEvents((current) => [...current, event]);
+    setEvents((current) => [...current.slice(-99), event]);
   }, []);
 
   useEffect(() => {
-    manuallyClosedRef.current = false;
     let disposed = false;
 
     const connect = () => {
-      if (disposed || manuallyClosedRef.current) return;
+      if (disposed) return;
       const socket = new WebSocket(socketUrl());
       socketRef.current = socket;
 
@@ -54,13 +58,14 @@ export function useAgent(): AgentClient {
       };
 
       socket.onmessage = (message: MessageEvent<string>) => {
+        if (disposed) return;
         let event: AgentEvent;
         try {
           const parsed: unknown = JSON.parse(message.data);
           if (!parsed || typeof parsed !== "object" || !("event" in parsed)) return;
           event = parsed as AgentEvent;
         } catch {
-          appendEvent({ event: "error", message: "Received an invalid event from the server." });
+          socket.close();
           return;
         }
 
@@ -68,18 +73,25 @@ export function useAgent(): AgentClient {
           setCurrentSessionId(event.session_id);
         }
         if (event.event === "approval_required") setPendingApproval(event);
-        if (event.event === "task_started") setIsRunning(true);
-        if (["task_completed", "task_failed", "error", "clarification", "approval_required"].includes(event.event)) setIsRunning(false);
+        if (event.event === "task_started") { busy.current = true; setIsRunning(true); }
+        if (["task_completed", "task_failed", "approval_denied", "error", "clarification", "approval_required"].includes(event.event)) {
+          busy.current = event.event === "approval_required";
+          setIsRunning(false);
+        }
         if (event.event === "task_completed" || event.event === "task_failed") setPendingApproval(null);
         appendEvent(event);
       };
 
       socket.onerror = () => socket.close();
       socket.onclose = () => {
-        if (socketRef.current === socket) socketRef.current = null;
+        if (disposed) return;
+        socketRef.current = null;
+        if (busy.current) appendEvent({ event: "error", message: "Connection lost. Check session history before repeating a task. Pending approvals have expired." });
+        busy.current = false;
         setIsConnected(false);
+        setPendingApproval(null);
         setIsRunning(false);
-        if (disposed || manuallyClosedRef.current || reconnectCountRef.current >= MAX_RECONNECTS) return;
+        if (reconnectCountRef.current >= MAX_RECONNECTS) return;
         reconnectCountRef.current += 1;
         reconnectTimerRef.current = window.setTimeout(connect, RECONNECT_DELAY_MS);
       };
@@ -88,40 +100,40 @@ export function useAgent(): AgentClient {
     connect();
     return () => {
       disposed = true;
-      manuallyClosedRef.current = true;
       if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
       socketRef.current?.close();
       socketRef.current = null;
     };
-  }, [appendEvent]);
+  }, [appendEvent, attempt]);
 
   const send = useCallback((payload: Record<string, unknown>) => {
     const socket = socketRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
       appendEvent({ event: "error", message: "Not connected to the agent server. Wait for reconnection and try again." });
+      busy.current = false;
+      setIsRunning(false);
       return;
     }
+    busy.current = true;
     socket.send(JSON.stringify(payload));
   }, [appendEvent]);
 
   const sendGoal = useCallback((goal: string, options: RunOptions = {}) => {
     const cleanGoal = goal.trim();
-    if (!cleanGoal) return;
-    const lastEvent = events[events.length - 1];
-    const isClarificationReply = lastEvent?.event === "clarification";
-    if (!isClarificationReply) setEvents([]);
+    if (!cleanGoal || busy.current) return;
     setPendingApproval(null);
     setIsRunning(true);
     send({ type: "run_goal", goal: cleanGoal, ...(currentSessionId ? { session_id: currentSessionId } : {}), ...options });
-  }, [currentSessionId, events, send]);
+  }, [currentSessionId, send]);
 
-  const sendApproval = useCallback((goal: string, sessionId: string) => {
+  const decide = useCallback((event: AgentEvent, type: "approve" | "deny", rememberApp = false) => {
+    if (event !== pendingApproval || !event.approval_id || !event.session_id) return;
     setPendingApproval(null);
     setIsRunning(true);
-    send({ type: "approve", goal, session_id: sessionId });
-  }, [send]);
-
-  const dismissApproval = useCallback(() => setPendingApproval(null), []);
+    send({ type, approval_id: event.approval_id, session_id: event.session_id, remember_app: rememberApp });
+  }, [pendingApproval, send]);
+  const sendApproval: ApprovalHandler = (event, rememberApp) => decide(event, "approve", rememberApp);
+  const dismissApproval: ApprovalHandler = (event) => decide(event, "deny");
   const selectSession = useCallback((sessionId: string) => {
     setCurrentSessionId(sessionId);
     setEvents([]);
@@ -134,5 +146,5 @@ export function useAgent(): AgentClient {
     setIsRunning(false);
   }, []);
 
-  return { events, isConnected, isRunning, currentSessionId, pendingApproval, sendGoal, sendApproval, dismissApproval, selectSession, newSession, appendEvent };
+  return { events, isConnected, isRunning, currentSessionId, pendingApproval, sendGoal, sendApproval, dismissApproval, selectSession, newSession, reconnect };
 }

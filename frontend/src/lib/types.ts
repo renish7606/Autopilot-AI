@@ -1,9 +1,14 @@
 export type EventName =
   | "session_created" | "task_started" | "planning" | "step_start" | "step_done"
-  | "approval_required" | "clarification" | "task_completed" | "task_failed" | "error";
+  | "approval_denied" | "approval_required" | "clarification" | "task_completed" | "task_failed" | "error";
 
 export interface AgentEvent {
   event: EventName;
+  approval_id?: string;
+  can_remember_app?: boolean;
+  resolved_path?: string;
+  resolved_source?: string;
+  workspace?: string;
   session_id?: string;
   goal?: string;
   planner?: string;
@@ -82,11 +87,11 @@ export interface HistoryEntry {
   output: unknown;
 }
 
-export type PlannerMode = "ollama" | "heuristic" | "langgraph";
+export type PlannerMode = "auto" | "ollama" | "heuristic" | "langgraph";
 
-// The generic default preserves the legacy callback contract used by Layout;
-// new planner-capable components can opt into RunOptions<PlannerMode>.
-export interface RunOptions<P extends PlannerMode = "ollama" | "heuristic"> {
-  planner?: P;
+export interface RunOptions {
+  planner?: PlannerMode;
   workspace?: string;
 }
+
+export type ApprovalHandler = (event: AgentEvent, rememberApp?: boolean) => void;

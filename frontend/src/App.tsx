@@ -9,7 +9,8 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
-    if (agent.events.some((event) => event.event === "task_completed" || event.event === "task_failed")) {
+    const last = agent.events[agent.events.length - 1]?.event;
+    if (last === "task_completed" || last === "task_failed" || last === "clarification") {
       setRefreshKey((key) => key + 1);
     }
   }, [agent.events]);
@@ -25,12 +26,12 @@ export default function App() {
   };
 
   const submit = (goal: string, options: RunOptions) => {
-    setHistory([]);
     agent.sendGoal(goal, options);
   };
 
   return <Layout
     activeSessionId={agent.currentSessionId}
+    reconnect={agent.reconnect}
     connected={agent.isConnected}
     events={agent.events}
     history={history}

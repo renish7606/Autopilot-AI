@@ -1,0 +1,258 @@
+"""Opt-in production dashboard tests on an isolated loopback port."""
+
+import os
+from pathlib import Path
+import socket
+import threading
+import time
+
+import pytest
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.environ.get("AUTOPILOT_RUN_BROWSER_INTEGRATION") != "1",
+                    reason="enable local Chromium tests to exercise the dashboard")
+def test_built_dashboard_approvals(tmp_path, monkeypatch):
+    import uvicorn
+    from fastapi import FastAPI
+    from fastapi.staticfiles import StaticFiles
+    from playwright.sync_api import sync_playwright
+    from autopilot_ai.memory import TaskMemory
+    from autopilot_ai.connectors import manager as mcp_runtime
+    from autopilot_ai.web import server
+
+    dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+    if not (dist / "index.html").is_file():
+        pytest.skip("Build the dashboard before running the browser UI test.")
+    if not os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(dist.parents[1] / "down" / "playwright-browsers"))
+    model = {"ollama_available": False, "model_ready": False, "model": "test-model"}
+    monkeypatch.setattr(server, "_model_status", lambda: model.copy())
+    monkeypatch.setattr(server, "_start_ollama", lambda: model.update(ollama_available=True, model_ready=True))
+    monkeypatch.setattr("autopilot_ai.questions.request_ollama_chat", lambda *a, **kw: "An example chat answer.")
+    manager = mcp_runtime.Manager(tmp_path / "mcp-config")
+    accounts = {}
+
+    def vault(name, action="read", value=None):
+        if action == "save":
+            accounts[name] = value
+        if action == "delete":
+            accounts.pop(name, None)
+        return accounts.get(name)
+
+    monkeypatch.setattr(mcp_runtime.cloud_auth, "vault", vault)
+    monkeypatch.setattr(mcp_runtime, "manager", manager)
+    monkeypatch.setattr(server, "DEFAULT_WORKSPACE", tmp_path)
+    monkeypatch.setattr(server, "_memory", TaskMemory(":memory:"))
+    monkeypatch.setattr(server, "_sessions", {})
+    monkeypatch.setattr(server, "_pending_approvals", {})
+    monkeypatch.setattr(server, "load_approved_dirs", lambda: [])
+    app = FastAPI()
+    app.include_router(server.app.router)
+    app.mount("/", StaticFiles(directory=dist, html=True))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        monkeypatch.setattr(server, "_ALLOWED_ORIGINS", {url})
+        http = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+        thread = threading.Thread(target=http.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        try:
+            for _ in range(100):
+                if http.started:
+                    break
+                time.sleep(.05)
+            assert http.started
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=True)
+                page = browser.new_page()
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.set_default_timeout(8000)
+                # Keep a handle to the test connection to simulate a local server disconnect.
+                page.add_init_script("""
+                  const NativeSocket = window.WebSocket;
+                  window.WebSocket = class extends NativeSocket {
+                    constructor(...args) { super(...args); window.testSocket = this; }
+                  };
+                """)
+                page.goto(url)
+                page.get_by_text("Connected", exact=True).wait_for()
+                assert page.get_by_label("Planner").input_value() == "auto"
+                box = page.get_by_role("textbox")
+                button = lambda name: page.get_by_role("button", name=name, exact=True)
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                button("Start Ollama").click()
+                page.get_by_text("Online", exact=True).wait_for()
+                box.fill("What is a PDF?")
+                box.press("Enter")
+                page.get_by_text("An example chat answer.", exact=True).wait_for()
+                button("New session").click()
+                button("Browse files").click()
+                assert box.input_value() == "List files in workspace"
+                assert not page.get_by_text("Task finished", exact=True).count()
+                button("Quick actions").click()
+                page.get_by_role("dialog", name="Quick actions").get_by_text("Run a command").click()
+                assert box.input_value() == "Run dir command in workspace"
+                box.fill("unsent draft")
+                page.evaluate("window.testSocket.close()")
+                button("Reconnect").click()
+                page.get_by_text("Connected", exact=True).wait_for()
+                assert box.input_value() == "unsent draft"
+                button("MCP connections").click()
+                panel = page.get_by_role("dialog", name="MCP connections")
+                panel.get_by_text("Local Git", exact=True).first.wait_for()
+                for service in ("Google Drive", "Gmail"):
+                    button(service).click()
+                    assert button("Enable connection").is_disabled()
+                    button("Sign in with Google").click()
+                    panel.get_by_role("alert").wait_for()
+                button("GitHub").click()
+                assert button("Enable connection").is_enabled()
+                panel.get_by_label("Fine-grained GitHub token", exact=False).fill("github_pat_" + "demo" * 12)
+                button("Save token").click()
+                panel.get_by_text("Saved in Windows Credential Manager", exact=True).wait_for()
+                button("Enable connection").click()
+                panel.get_by_text("Permissions saved.", exact=False).wait_for()
+                assert manager.settings("github").enabled
+                button("Disconnect account").click()
+                panel.get_by_text("Credentials removed", exact=False).wait_for()
+                assert not manager.settings("github").enabled and not accounts
+                button("Playwright").click()
+                click_permission = page.get_by_label("Follow a named link")
+                assert not click_permission.is_checked()
+                click_permission.check()
+                button("Enable connection").click()
+                panel.get_by_text("Permissions saved.", exact=False).wait_for()
+                button("Close MCP connections").click()
+                box.fill('Click link "Example" on https://1.1.1.1/')
+                box.press("Enter")
+                page.get_by_text("Approval required", exact=True).wait_for()
+                button("Deny").click()
+                page.get_by_text("Approval declined.", exact=False).wait_for()
+                assert not manager.connections["playwright"].connected
+                button("New session").click()
+                button("MCP connections").click()
+                button("Playwright").click()
+                button("Disable").click()
+                panel.get_by_text("Connection disabled.").wait_for()
+                button("Local Git").click()
+                if os.environ.get("AUTOPILOT_RUN_MCP_INTEGRATION") == "1":
+                    import subprocess
+                    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+                    button("Enable connection").click()
+                    panel.get_by_text("Permissions saved.", exact=False).wait_for()
+                    button("Test connection").click()
+                    panel.get_by_text("Connection verified.", exact=False).wait_for(timeout=45000)
+                    button("Close MCP connections").click()
+                    box.fill("Git status")
+                    box.press("Enter")
+                    page.locator(".mcp-result").get_by_text("mcp-config/", exact=False).wait_for()
+                    button("MCP connections").click()
+                    button("Disable").click()
+                    panel.get_by_text("Connection disabled.").wait_for()
+                button("Close MCP connections").click()
+                button("New session").click()
+                if os.environ.get("AUTOPILOT_RUN_MCP_INTEGRATION") == "1":
+                    button("MCP connections").click()
+                    if os.name == "nt":
+                        button("Windows").click()
+                        assert not page.get_by_label("Set a named checkbox").is_checked()
+                        button("Enable connection").click()
+                        panel.get_by_text("Permissions saved.", exact=False).wait_for()
+                        button("Test connection").click()
+                        panel.get_by_text("Connection verified.", exact=False).wait_for(timeout=45000)
+                        button("Disable").click()
+                        panel.get_by_text("Connection disabled.").wait_for()
+                    button("Microsoft Office").click()
+                    write_permission = page.get_by_label("Create or extend Word documents")
+                    assert not write_permission.is_checked()
+                    write_permission.check()
+                    button("Enable connection").click()
+                    panel.get_by_text("Permissions saved.", exact=False).wait_for()
+                    button("Close MCP connections").click()
+                    box.fill("Create dashboard.docx with Verified from dashboard")
+                    box.press("Enter")
+                    page.get_by_text("Approval required", exact=True).wait_for()
+                    assert not (tmp_path / "dashboard.docx").exists()
+                    button("Allow once").click()
+                    page.locator(".mcp-result").get_by_text("Saved dashboard.docx.").wait_for(timeout=45000)
+                    assert (tmp_path / "dashboard.docx").exists()
+                    box.fill("Read it")
+                    box.press("Enter")
+                    page.locator(".mcp-result").get_by_text("Verified from dashboard", exact=True).wait_for()
+                    button("MCP connections").click()
+                    button("Disable").click()
+                    panel.get_by_text("Connection disabled.").wait_for()
+                    button("Close MCP connections").click()
+                    button("New session").click()
+                for decision in ("Deny", "Allow once"):
+                    box.fill("Create folder reviewed")
+                    box.press("Enter")
+                    page.get_by_text("Approval required", exact=True).wait_for()
+                    assert not (tmp_path / "reviewed").exists()
+                    assert button("New session").is_disabled()
+                    box.fill("This must stay a draft")
+                    box.press("Enter")
+                    assert box.input_value() == "This must stay a draft"
+                    assert button("Send goal").is_disabled()
+                    page.get_by_role("button", name=decision).click()
+                    if decision == "Deny":
+                        page.get_by_text("Approval declined.", exact=False).wait_for()
+                        assert not (tmp_path / "reviewed").exists()
+                    else:
+                        page.get_by_text("Task finished", exact=True).wait_for()
+                        assert (tmp_path / "reviewed").is_dir()
+                (tmp_path / "a.txt").write_text("first choice")
+                (tmp_path / "b.txt").write_text("second choice")
+                box.fill("Find text files")
+                box.press("Enter")
+                page.get_by_text(str(tmp_path / "b.txt"), exact=True).wait_for()
+                box.fill("Read the second one")
+                box.press("Enter")
+                page.get_by_text("second choice", exact=True).wait_for()
+                page.get_by_text(str(tmp_path / "a.txt"), exact=True).wait_for()
+                box.fill("Read previous")
+                box.press("Enter")
+                page.get_by_text("first choice", exact=True).wait_for()
+                assert not page.get_by_text("Planning with", exact=False).count()
+                button("Inspector").click()
+                page.get_by_role("tab", name="verifier").click()
+                page.get_by_text("Passed", exact=True).wait_for()
+                button("Close inspector").click()
+                button("New session").click()
+                page.get_by_role("heading", name="What can I help you do?").wait_for()
+                search = page.get_by_role("searchbox", name="Search sessions")
+                search.fill("no such session")
+                page.get_by_text("No matching sessions").wait_for()
+                search.fill("a.txt")
+                page.locator(".session-item").first.click()
+                page.get_by_text("Session history", exact=True).wait_for()
+                box.fill("Read next")
+                box.press("Enter")
+                page.get_by_text("second choice", exact=True).wait_for()
+                # Both panels become modal drawers on a narrow screen.
+                page.set_viewport_size({"width": 390, "height": 844})
+                button("Toggle sessions").click()
+                button("Close sessions").wait_for()
+                button("MCP connections").click()
+                for profile in ("Playwright", "Windows", "Microsoft Office", "GitHub", "Gmail", "Google Drive"):
+                    button(profile).click()
+                    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+                button("Close MCP connections").click()
+                page.keyboard.press("Escape")
+                button("Close sessions").wait_for(state="hidden")
+                button("Inspector").click()
+                button("Close inspector").click()
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                button("Toggle sessions").click()
+                button("New session").click()
+                button("Find PDFs").click()
+                assert box.input_value() == "Find PDFs"
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                assert not errors
+                browser.close()
+        finally:
+            manager.close()
+            http.should_exit = True
+            thread.join(timeout=10)
