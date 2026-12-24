@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -13,7 +14,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
 from contextlib import asynccontextmanager
 from typing import Literal
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,6 +30,7 @@ from autopilot_ai.connectors import manager as mcp_runtime
 from autopilot_ai.connectors.catalog import SERVERS
 from autopilot_ai.connectors.manager import Settings
 from autopilot_ai.policy import PathPolicy
+from autopilot_ai import questions
 
 
 @asynccontextmanager
@@ -120,6 +123,10 @@ async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
     if message.get("approved", False) is not False or "approval_id" in message:
         await _send_event(ws, "error", message="Start a task without approval. Review the pending operation first.")
         return
+    excerpt = message.get("document_text")
+    if excerpt is not None and (not isinstance(excerpt, str) or not excerpt.strip() or len(excerpt) > 6000):
+        await _send_event(ws, "error", message="Attach up to 6,000 characters of document text.")
+        return
     try:
         workspace = _resolve_workspace(message.get("workspace"))
         session = _get_or_create_session(message.get("session_id"))
@@ -135,6 +142,16 @@ async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
     _pending_approvals.pop(session_id, None)
     try:
         await _send_event(ws, "session_created", session_id=session_id)
+        if excerpt is not None:
+            # Browser attachments are data only. Never route their content into a tool planner.
+            await _send_event(ws, "task_started", goal=goal, session_id=session_id)
+            await _send_event(ws, "planning", planner="local AI")
+            answer = await asyncio.to_thread(questions.ask, *questions.document_prompt(excerpt, goal))
+            report = {"status": "answered" if answer else "error", "goal": goal,
+                      "message": answer or questions.MODEL_HELP, "planner": "document"}
+            await asyncio.to_thread(session.record, goal, report)
+            await _send_event(ws, "task_completed" if answer else "task_failed", report=report)
+            return
         await _run_and_report(ws, session, goal, workspace, planner, False)
     finally:
         _active_sessions.discard(session_id)
@@ -450,6 +467,40 @@ def test_mcp_connection(request: Request, server: McpServer) -> dict:
     except (OSError, ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return mcp_runtime.manager.describe(server)
+
+
+class PdfSource(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    sha256: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+@app.post("/api/preview/pdf")
+def preview_pdf(request: Request, source: PdfSource) -> Response:
+    """Return the exact PDF that was read, rechecking the current folder policy."""
+    if request.headers.get("origin") not in _ALLOWED_ORIGINS or request.headers.get("x-autopilot-preview") != "1":
+        raise HTTPException(403, "Use the local dashboard to preview documents.")
+    path = Path(source.path)
+    if not path.is_absolute() or path.suffix.lower() != ".pdf" or ":" in str(path)[len(path.drive):]:
+        raise HTTPException(400, "Choose a PDF from an approved folder.")
+    limit = 32 * 1024 * 1024
+    try:
+        policy = PathPolicy(DEFAULT_WORKSPACE, load_approved_dirs())
+        for index, root in enumerate(policy.approved_roots):
+            if path.is_relative_to(root):
+                target = policy.resolve_path(str(path.relative_to(root)), index)
+                if target.suffix.lower() != ".pdf" or not target.is_file():
+                    break
+                with target.open("rb") as stream:
+                    data = stream.read(limit + 1)
+                if len(data) > limit:
+                    raise HTTPException(413, "PDF preview is limited to 32 MB.")
+                if hashlib.sha256(data).hexdigest() != source.sha256:
+                    raise HTTPException(409, "The file changed. Read it again to refresh the preview.")
+                return Response(data, media_type="application/pdf",
+                                headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    except (ValueError, OSError, RuntimeError):
+        pass
+    raise HTTPException(403, "This PDF is no longer available in an approved folder.")
 
 
 @app.get("/api/sessions")
