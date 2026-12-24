@@ -9,6 +9,27 @@ import time
 import pytest
 
 
+def _sample_pdf(path):
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, NameObject, DictionaryObject
+
+    writer = PdfWriter()
+    for label in ("First page", "Second page"):
+        page = writer.add_blank_page(width=400, height=540)
+        font = DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        })
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+        })
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 18 Tf 30 470 Td ({label}) Tj ET".encode())
+        page[NameObject("/Contents")] = writer._add_object(stream)
+    writer.write(str(path))
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(os.environ.get("AUTOPILOT_RUN_BROWSER_INTEGRATION") != "1",
                     reason="enable local Chromium tests to exercise the dashboard")
@@ -30,6 +51,7 @@ def test_built_dashboard_approvals(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_model_status", lambda: model.copy())
     monkeypatch.setattr(server, "_start_ollama", lambda: model.update(ollama_available=True, model_ready=True))
     monkeypatch.setattr("autopilot_ai.questions.request_ollama_chat", lambda *a, **kw: "An example chat answer.")
+    monkeypatch.setattr("autopilot_ai.conversation.request_ollama_chat", lambda *a: "Answer about the sample PDF.")
     manager = mcp_runtime.Manager(tmp_path / "mcp-config")
     accounts = {}
 
@@ -87,6 +109,47 @@ def test_built_dashboard_approvals(tmp_path, monkeypatch):
                 box.fill("What is a PDF?")
                 box.press("Enter")
                 page.get_by_text("An example chat answer.", exact=True).wait_for()
+                assert page.locator(".shell").evaluate("el => el.classList.contains('compact')")
+                button("Tasks").click()
+                page.get_by_role("dialog", name="Tasks").get_by_text("Answered", exact=False).wait_for()
+                page.keyboard.press("Escape")
+                page.keyboard.press("Control+k")
+                page.get_by_role("dialog", name="Quick launcher").wait_for()
+                page.keyboard.press("Escape")
+                button("Switch theme").click()
+                assert page.locator("html").get_attribute("data-theme") == "light"
+                button("Switch theme").click()
+                button("New session").click()
+                pdf = tmp_path / "sample.pdf"
+                _sample_pdf(pdf)
+                box.fill("What does sample.pdf say?")
+                box.press("Enter")
+                page.get_by_text("Answer about the sample PDF.", exact=True).wait_for()
+                page.get_by_text("Page 1 of 2").wait_for()
+                button("Next page").click()
+                button("Text").click()
+                page.get_by_text("Second page", exact=True).wait_for()
+                page.get_by_label("Find in preview").fill("Second")
+                assert page.locator("mark").inner_text() == "Second"
+                button("Close preview").click()
+                box.fill("What does the page say?")
+                box.press("Enter")
+                page.get_by_text("View source · Page 2").wait_for()
+                button("Previous page").click()
+                page.get_by_text("View source · Page 2").click()
+                page.get_by_text("Page 2 of 2").wait_for()
+                button("New session").click()
+                with page.expect_file_chooser() as chooser:
+                    button("Quick actions").click()
+                    page.get_by_role("button", name="Attach PDF").click()
+                chooser.value.set_files(pdf)
+                page.get_by_text("Page 1 of 2").wait_for()
+                page.get_by_text("Questions use this page.", exact=False).wait_for()
+                box.fill("What is this about?")
+                box.press("Enter")
+                page.get_by_text("View source · Page 1").wait_for()
+                button("Remove document").click()
+                assert not page.locator(".preview").count()
                 button("New session").click()
                 button("Browse files").click()
                 assert box.input_value() == "List files in workspace"
