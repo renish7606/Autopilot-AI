@@ -20,6 +20,7 @@ export interface AgentEvent {
   report?: AgentReport;
   question?: string;
   candidates?: unknown[];
+  citation?: { id: number; page: number };
   message?: string;
   [key: string]: unknown;
 }
@@ -92,6 +93,8 @@ export type PlannerMode = "auto" | "ollama" | "heuristic" | "langgraph";
 export interface RunOptions {
   planner?: PlannerMode;
   workspace?: string;
+  document_text?: string;
+  citation?: { id: number; page: number };
 }
 
 export type ApprovalHandler = (event: AgentEvent, rememberApp?: boolean) => void;

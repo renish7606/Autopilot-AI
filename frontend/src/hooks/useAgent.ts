@@ -29,6 +29,7 @@ export function useAgent(): AgentClient {
   const reconnectCountRef = useRef(0);
   const [attempt, setAttempt] = useState(0);
   const busy = useRef(false);
+  const citation = useRef<RunOptions["citation"]>();
   const reconnect = useCallback(() => {
     reconnectCountRef.current = 0;
     setAttempt(value => value + 1);
@@ -79,6 +80,7 @@ export function useAgent(): AgentClient {
           setIsRunning(false);
         }
         if (event.event === "task_completed" || event.event === "task_failed") setPendingApproval(null);
+        if (event.report?.planner === "document") event.citation = citation.current;
         appendEvent(event);
       };
 
@@ -123,7 +125,9 @@ export function useAgent(): AgentClient {
     if (!cleanGoal || busy.current) return;
     setPendingApproval(null);
     setIsRunning(true);
-    send({ type: "run_goal", goal: cleanGoal, ...(currentSessionId ? { session_id: currentSessionId } : {}), ...options });
+    const {citation: reference, ...request} = options;
+    citation.current = reference;
+    send({ type: "run_goal", goal: cleanGoal, ...(currentSessionId ? { session_id: currentSessionId } : {}), ...request });
   }, [currentSessionId, send]);
 
   const decide = useCallback((event: AgentEvent, type: "approve" | "deny", rememberApp = false) => {
