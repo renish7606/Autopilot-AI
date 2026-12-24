@@ -79,6 +79,10 @@ def test_scoped_read_and_summary_with_or_without_extension(tmp_path, monkeypatch
         assert result["tool_result"]["output"]["path"] == str(target)
         if "summarize" in goal:
             assert "Summary" in result["message"]
+    for question in (f"What does {target.name} say about training?", f'What is "{target.name}" about?'):
+        result = run(question)
+        assert result["tool_result"]["output"]["path"] == str(target)
+        assert "Summary" in result["message"]
     assert run_goal(f"read pdf {target.stem} at Downloads", workspace)["status"] == "denied"
     assert run(f"read pdf {target.stem} in Missing")["status"] == "denied"
 

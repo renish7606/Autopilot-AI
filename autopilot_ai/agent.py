@@ -62,7 +62,8 @@ def run_goal(
                              desktop_delay_seconds=desktop_delay_seconds)
     if not desktop_delay_seconds:
         try:
-            document = questions.named_document(goal, policy)
+            pdf = questions.pdf_question(goal)
+            document = (pdf, True) if pdf else questions.named_document(goal, policy)
         except (OSError, ValueError, RuntimeError) as exc:
             return {"status": "denied", "goal": goal, "message": str(exc)}
         if document:
@@ -72,7 +73,7 @@ def run_goal(
             if summarize:
                 if report["status"] == "completed":
                     from .conversation import _answer_from_read
-                    _answer_from_read(goal, "summarize", report)
+                    _answer_from_read(goal, "question" if pdf else "summarize", report)
                 elif report["status"] == "clarification_required":
                     report["requested_tool"] = "summarize"
             return report
