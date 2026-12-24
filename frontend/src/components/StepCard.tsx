@@ -2,10 +2,13 @@ import { Check, ChevronDown, ChevronRight, CircleX, FileText, Wrench } from "luc
 import { useState } from "react";
 import type { AgentEvent } from "../lib/types";
 
-interface StepCardProps { event: AgentEvent; }
+import { documentFrom, type Source } from "../lib/documents";
 
-export default function StepCard({ event }: StepCardProps) {
+interface StepCardProps { event: AgentEvent; open: (doc:Source)=>void }
+
+export default function StepCard({ event, open }: StepCardProps) {
   const [expanded, setExpanded] = useState(false);
+  const doc = documentFrom(event);
   const verified = event.verification?.passed === true;
   const failed = event.verification?.passed === false || event.tool_result?.status === "error" || event.tool_result?.status === "denied";
   const statusLabel = verified ? "Verified" : failed ? "Failed" : "Unverified";
@@ -24,8 +27,15 @@ export default function StepCard({ event }: StepCardProps) {
   const title = file ? file.split(/[\\/]/).pop() : event.plan?.description || event.plan?.tool_name?.replace(/_/g, " ") || "Task";
   const detail = !verified && output && typeof output === "object" && "detail" in output && typeof output.detail === "string" ? output.detail : "";
 
+  if (doc?.sha256) return <article className="file-read">
+    <button className="source-link" onClick={()=>open(doc)}>
+      <FileText size={17}/><span>{doc.name}</span><ChevronRight size={15}/>
+    </button>
+    <small><Check size={13}/>Read and verified</small>
+  </article>;
+
   return (
-    <article className="rounded-lg border border-[#272e3a] bg-[#141923] p-4">
+    <article className="step-card">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           {file ? <FileText size={17} className="text-blue-300"/> : <Wrench size={16} className="text-blue-300"/>}
@@ -75,10 +85,11 @@ export default function StepCard({ event }: StepCardProps) {
         </ol>
         <p className="mt-2 text-xs text-zinc-400">{choices.length > 1 ? "Try “Read the second one”." : "Try “Read it” or “Summarize it”."}</p>
       </>}
-      {file && <pre className="mt-3 max-h-56 overflow-auto whitespace-pre-wrap break-words text-sm leading-6 text-zinc-200">{content || "This file contains no readable text."}</pre>}
+      {doc && <button className="source-link" onClick={()=>open(doc)}><FileText size={16}/>{doc.name} · Preview</button>}
+      {file && !doc && <pre className="mt-3 max-h-56 overflow-auto whitespace-pre-wrap break-words text-sm leading-6 text-zinc-200">{content || "This file contains no readable text."}</pre>}
       {"truncated" in data && data.truncated === true && <p className="mt-2 text-xs text-amber-300">Only part of the result was returned.</p>}
       {output !== undefined && (
-        <div className="mt-3 border-t border-[#272e3a] pt-2">
+        <div className="mt-3 border-t border-zinc-800 pt-2">
           <button type="button" onClick={() => setExpanded((value) => !value)} className="flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200" aria-expanded={expanded}>
             {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />} Tool output
           </button>

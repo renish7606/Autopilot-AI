@@ -1,9 +1,15 @@
-import { ArrowUp, ArrowUpRight, ChevronDown, FileSearch, FolderOpen, Globe, LoaderCircle, Monitor, Search, NotepadText, Sparkles, Terminal, Zap, X } from "lucide-react";
+import { ArrowUp, ArrowUpRight, ChevronDown, FileSearch, FileText, FolderOpen, Globe, LoaderCircle, Monitor, Search, NotepadText, Plus, Sheet, Terminal, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { PlannerMode, RunOptions } from "../lib/types";
-import FlightMark from "./FlightMark";
+import type { DocumentControls } from "../lib/documents";
+import Modal from "./Modal";
 
-interface InputBarProps {
+export interface ComposerOptions {
+  documents: DocumentControls;
+  launcher: boolean;
+  closeLauncher: () => void;
+}
+interface InputBarProps extends ComposerOptions {
   welcome: boolean;
   isRunning: boolean;
   isConnected: boolean;
@@ -13,92 +19,105 @@ interface InputBarProps {
 }
 
 const actions = [
-  { label: "Browse files", goal: "List files in workspace", Icon: FolderOpen, color: "#77b3ff" },
-  { label: "Find PDFs", goal: "Find PDFs", Icon: FileSearch, color: "#bd9aff" },
-  { label: "Open Notepad", goal: "Open Notepad", Icon: NotepadText, color: "#59dbba" },
-  { label: "Inspect window", goal: "Inspect active window", Icon: Monitor, color: "#f6b575" },
+  { label: "Browse files", goal: "List files in workspace", Icon: FolderOpen },
+  { label: "Find PDFs", goal: "Find PDFs", Icon: FileSearch },
+  { label: "Create sheet", goal: "Create budget.xlsx with Item,Cost; Hosting,99", Icon: Sheet },
+  { label: "List windows", goal: "List open windows", Icon: Monitor },
+  { label: "Open Notepad", goal: "Open Notepad", Icon: NotepadText },
+  { label: "Inspect window", goal: "Inspect active window", Icon: Monitor },
   { label: "Run a command", goal: "Run dir command in workspace", Icon: Terminal },
   { label: "Open a webpage", goal: "Open https://example.com", Icon: Globe },
   { label: "Search the web", goal: "Search the web for Python 3.12 release notes", Icon: Search },
 ];
 
-export default function InputBar({ welcome, isRunning, isConnected, approval, loading, onSubmit }: InputBarProps) {
+export default function InputBar({ welcome, isRunning, isConnected, approval, loading, onSubmit, documents, launcher, closeLauncher }: InputBarProps) {
   const [goal, setGoal] = useState("");
   const [planner, setPlanner] = useState<PlannerMode>("auto");
   const input = useRef<HTMLTextAreaElement>(null);
-  const menu = useRef<HTMLDialogElement>(null);
-  const busy = isRunning || approval || loading;
 
+  const file = useRef<HTMLInputElement>(null);
+  const [menu, setMenu] = useState(false);
+  const [command, setCommand] = useState("");
+  const busy = isRunning || approval || loading;
+  const {source, excerpt} = documents;
+  const close = () => {setMenu(false);closeLauncher();setCommand("")};
   useEffect(() => {
     const field = input.current!;
-    field.style.height = "auto";
-    field.style.height = field.scrollHeight + "px";
-  }, [goal]);
+    function size() {
+      field.style.height = "auto";
+      field.style.height = field.scrollHeight + "px";
+    }
+    size();
+    const observer = new ResizeObserver(size);
+    observer.observe(field.parentElement!);
+    return ()=>observer.disconnect();
+  }, [goal, welcome]);
 
   const fill = (text: string) => {
-    menu.current?.close();
+    close();
     setGoal(text);
-    input.current?.focus();
+    requestAnimationFrame(()=>input.current?.focus());
   };
-
-  const submit = (event?: FormEvent) => {
-    event?.preventDefault();
-    const value = goal.trim();
+  const submit = (event: FormEvent, text: string) => {
+    event.preventDefault();
+    const value = text.trim();
     if (!value || busy || !isConnected) return;
-    onSubmit(value, { planner });
-    setGoal("");
+    if (launcher) close();
+    // File questions use only the bounded excerpt. Explicit PC operations keep the normal approval flow.
+    const question = !!source && (!!source.file || (!/\.pdf\b/i.test(value) &&
+      /^(what|who|where|when|which|why|how|explain|summari[sz]e (it|this|the (file|document|pdf|page))|describe|quiz|tell me)\b/i.test(value)));
+    if (question && !excerpt) {documents.open(source);return}
+    onSubmit(value, {planner,...(question?{document_text:excerpt,citation:{id:documents.id,page:documents.page}}:{})});
+    if (!launcher) setGoal("");
   };
-
+  const canSend = !busy && isConnected;
   return <div className={welcome ? "welcome" : "dock"}>
     <div className="compose-width">
-      {welcome && <div className="welcome-art">
-        <FlightMark hero/>
-        <h1>What can I help you do?</h1>
-        <p>Ask a question, summarize a document, or control apps on your PC.</p>
+      {welcome && <h1>What can I help you do?</h1>}
+      {source && <div className="attachment">
+        <button onClick={()=>documents.open(source)} title="Open document preview"><FileText size={15}/>
+          <span className="truncate">{source.name}</span>{source.file || source.sha256 ? " · p. "+documents.page : ""}</button>
+        <button aria-label="Remove document" onClick={documents.detach}><X size={15}/></button>
       </div>}
-      <form className="composer" onSubmit={submit}>
+      <form className="composer" onSubmit={e=>submit(e,goal)}>
+        <button type="button" className="icon-button actions-button" aria-label="Quick actions" title="Attach PDF or choose an action" onClick={()=>setMenu(true)}><Plus size={18}/></button>
         <textarea ref={input} aria-label="What should I do?" rows={1} value={goal}
-          placeholder={approval ? "Review the request above to continue" : welcome ? "Ask AutoPilot to do something…" : "Ask a follow-up or start another task…"}
+          placeholder={approval ? "Review the request to continue" : source ? "Ask about this document…" : welcome ? "Ask AutoPilot anything…" : "Ask a follow-up…"}
           maxLength={2000} onChange={event => setGoal(event.target.value)}
           onKeyDown={event => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              submit();
-            }
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) submit(event,goal);
           }}/>
-        <div className="composer-tools">
-          <label className="planner">
-            <Sparkles size={15}/>
-            <select aria-label="Planner" value={planner} onChange={event => setPlanner(event.target.value as PlannerMode)}>
-              <option value="auto">Auto</option><option value="ollama">Ollama</option>
-              <option value="heuristic">Heuristic</option><option value="langgraph">LangGraph</option>
-            </select><ChevronDown size={13}/>
-          </label>
-          <button type="button" className="actions-button" onClick={() => menu.current?.showModal()}><Zap size={15}/>Quick actions</button>
-          {goal.length > 1750 && <small>{goal.length}/2000</small>}
-          <button type="submit" disabled={!goal.trim() || busy || !isConnected} aria-label={isRunning ? "Agent is running" : "Send goal"}
-            title="Enter to send · Shift+Enter for a new line" className="send">
-            {isRunning ? <LoaderCircle className="animate-spin" size={19}/> : <ArrowUp size={20} strokeWidth={2.3}/>}
-          </button>
-        </div>
+        {!source?.file && <label className="planner">
+          <select aria-label="Planner" value={planner} onChange={event => setPlanner(event.target.value as PlannerMode)}>
+            <option value="auto">Auto</option><option value="ollama">Ollama</option>
+            <option value="heuristic">Heuristic</option><option value="langgraph">LangGraph</option>
+          </select><ChevronDown size={13}/>
+        </label>}
+        {goal.length>1750 && <small>{goal.length}/2000</small>}
+        <button type="submit" disabled={!goal.trim() || !canSend || (!!source?.file && !excerpt)} aria-label={isRunning ? "Agent is running" : "Send goal"}
+          title="Enter to send · Shift+Enter for a new line" className="send">
+          {isRunning ? <LoaderCircle className="animate-spin" size={19}/> : <ArrowUp size={20} strokeWidth={2.3}/>}
+        </button>
       </form>
+      {source?.file && <p className="compose-note">{excerpt?"Questions use this page. Remove the PDF to run other tasks.":"Waiting for readable page text. Open the preview to change pages."}</p>}
       {!isConnected && <p role="status" className="offline">Waiting for the local agent. You can keep typing.</p>}
       {welcome && <div className="starters">
-        {actions.slice(0,4).map(({ label, goal, Icon, color }) =>
-          <button key={label} type="button" onClick={() => fill(goal)} title={goal}>
-            <Icon size={21} color={color}/><ArrowUpRight className="corner" size={15}/>{label}
-          </button>)}
+        {actions.slice(0,4).map(({ label, goal, Icon }) =>
+          <button key={label} type="button" onClick={() => fill(goal)} title={goal}><Icon size={15}/>{label}</button>)}
       </div>}
     </div>
-    <dialog className="actions-dialog" aria-label="Quick actions" ref={menu}
-      onClick={event => { if (event.target === menu.current) menu.current.close(); }}>
-      <div>
-        <div className="panel-title">Quick actions<button className="icon-button" aria-label="Close actions" onClick={() => menu.current?.close()}><X size={18}/></button></div>
-        <p>Choose a prompt to edit before sending.</p>
-        {actions.map(({ label, goal, Icon, color }) => <button className="prompt" key={label} onClick={() => fill(goal)}>
-          <Icon size={18} color={color}/>{label}<ArrowUpRight size={15}/>
-        </button>)}
-      </div>
-    </dialog>
+    <input hidden type="file" ref={file} accept=".pdf,application/pdf" aria-label="Attach PDF" onChange={e=>{
+      const picked = e.target.files?.[0]; e.target.value=""; if (picked) documents.attach(picked);
+    }}/>
+    {(menu || launcher) && <Modal title={launcher?"Quick launcher":"Quick actions"} close={close}>
+      {launcher ? <form className="launch" onSubmit={e=>submit(e,command)}>
+        <input autoFocus aria-label="Quick command" value={command} maxLength={2000} placeholder="Ask or run a task" onChange={e=>setCommand(e.target.value)}/>
+        <button className="send" disabled={!canSend || !command.trim()} aria-label="Run command"><ArrowUp size={18}/></button>
+      </form> : <p>Choose a prompt to edit before sending.</p>}
+      <button className="prompt" disabled={busy} onClick={()=>{close();file.current?.click()}}><FileText size={17}/>Attach PDF<small>Local · 32 MB</small></button>
+      {actions.map(({ label, goal, Icon }) => <button className="prompt" key={label} onClick={() => fill(goal)}>
+        <Icon size={17}/>{label}<ArrowUpRight size={15}/>
+      </button>)}
+    </Modal>}
   </div>;
 }

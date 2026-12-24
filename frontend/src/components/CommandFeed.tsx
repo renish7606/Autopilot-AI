@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, LoaderCircle, UserRound } from "lucide-react";
-import type { AgentEvent, HistoryEntry, RunOptions, ApprovalHandler } from "../lib/types";
+import { ArrowDown, LoaderCircle, FileText } from "lucide-react";
+import type { AgentEvent, HistoryEntry, RunOptions, ApprovalHandler, StepReport } from "../lib/types";
 import ApprovalCard from "./ApprovalCard";
-import InputBar from "./InputBar";
+import FlightMark from "./FlightMark";
+import { documentFrom } from "../lib/documents";
+import InputBar, { type ComposerOptions } from "./InputBar";
 import StepCard from "./StepCard";
 
-interface CommandFeedProps {
+interface CommandFeedProps extends ComposerOptions {
   events: AgentEvent[];
   history: HistoryEntry[];
   loading: boolean;
@@ -22,7 +24,7 @@ function prettyStatus(status: string): string {
 }
 
 function UnsupportedCard({ message }: { message: string }) {
-  return <article className="rounded-lg border border-[#272e3a] bg-[#141923] p-4">
+  return <article className="notice-card">
     <h3 className="text-sm font-medium text-zinc-200">Not supported yet</h3>
     <p className="mt-2 text-sm leading-6 text-zinc-400">{message}</p>
     <p className="mt-3 text-xs font-medium text-zinc-400">Try a supported request:</p>
@@ -34,11 +36,11 @@ function UnsupportedCard({ message }: { message: string }) {
   </article>;
 }
 
-export default function CommandFeed({ events, history, isRunning, isConnected, pendingApproval, loading, onSubmit, onApprove, onDeny }: CommandFeedProps) {
+export default function CommandFeed({ events, history, isRunning, isConnected, pendingApproval, loading, onSubmit, onApprove, onDeny, documents, launcher, closeLauncher }: CommandFeedProps) {
   const scroll = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(false);
   const last = events[events.length - 1];
-  const welcome = !events.length && !history.length && !isRunning;
+  const welcome = !documents.source && !events.length && !history.length && !isRunning;
 
   function jump() {
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
@@ -58,33 +60,35 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
         <div className="thread-inner" role="log" aria-label="Conversation">
           {history.length > 0 && <>
             <h2 className="mb-1 text-xs font-medium uppercase tracking-wider text-zinc-400">Session history</h2>
-            {history.map((entry) => <article key={entry.id} className="rounded-lg border border-[#272e3a] bg-[#141923] p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0"><p className="text-sm text-zinc-200">{entry.goal}</p><p className="mt-2 text-xs text-zinc-400">{entry.summary}</p></div>
-                <span className={`shrink-0 rounded border border-zinc-700 px-2 py-0.5 text-[10px] ${entry.status === "success" || entry.status === "completed" ? "text-green-500" : entry.status === "error" || entry.status === "failed" ? "text-red-400" : "text-zinc-400"}`}>{prettyStatus(entry.status)}</span>
-              </div>
-              <p className="mt-3 font-mono text-[10px] text-zinc-400">{entry.tool_name} · {new Date(entry.timestamp).toLocaleString()}</p>
-            </article>)}
-          </>}
 
+            {history.map(entry => {
+              const doc = entry.output && typeof entry.output === "object" ? documentFrom(entry.output as StepReport) : null;
+              return <article key={entry.id} className="history-turn">
+                <div className="bubble">{entry.goal}</div>
+                <p>{entry.summary}</p>
+                {doc && <button className="source-link" onClick={()=>documents.open(doc)}><FileText size={16}/>{doc.name}</button>}
+                <small>{prettyStatus(entry.status)} · {new Date(entry.timestamp).toLocaleString()}</small>
+              </article>;
+            })}
+          </>}
+          {documents.source && !events.length && !history.length && <div className="intro-document">
+            <FlightMark/><h2>{documents.source.name}</h2><p>Choose a page, then ask about its contents.</p>
+          </div>}
           {events.map((event, index) => {
             switch (event.event) {
               case "task_started":
                 if (events[index-1]?.event === "approval_required") return null;
-                return <article key={`${index}-goal`} className="ml-auto max-w-[85%] rounded-2xl rounded-br-sm border border-[#2a4273] bg-[#17294b] px-4 py-3">
-                  <span className="mb-2 flex items-center gap-1.5 text-[11px] text-zinc-400"><UserRound size={12} /> You</span>
-                  <p className="whitespace-pre-wrap text-sm leading-6 text-zinc-200">{event.goal}</p>
-                </article>;
+                return <article key={index} className="bubble">{event.goal}</article>;
               case "step_done":
-                return <StepCard key={`${index}-step`} event={event} />;
+                return <StepCard key={index} event={event} open={documents.open}/>;
               case "approval_required":
                 return pendingApproval === event
                   ? <ApprovalCard key={index} event={event} onApprove={(remember) => onApprove(event, remember)} onDeny={() => onDeny(event)} />
-                  : <p key={index} className="text-xs text-zinc-400">{event.plan?.description ?? "Operation submitted for review."}</p>;
+                  : null;
               case "approval_denied":
                 return <p key={index} className="text-sm text-zinc-400">Approval declined. The operation was not run.</p>;
               case "clarification":
-                return <article key={`${index}-clarify`} className="rounded-lg border border-[#272e3a] bg-[#141923] p-4">
+                return <article key={`${index}-clarify`} className="notice-card">
                   <h3 className="text-sm font-medium text-zinc-200">More information needed</h3>
                   <p className="mt-2 text-sm text-zinc-400">{event.question || event.message || "Please clarify the request."}</p>
                   {Array.isArray(event.candidates) && event.candidates.length > 0 &&
@@ -121,16 +125,20 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                     ? "Some websites block automated requests. Try a public page such as https://example.com."
                     : "Check that the file or folder exists and is approved. If local planning failed, try the Heuristic planner.";
                 return <article key={index} className="outcome">
-                  <div className="flex items-center gap-2"><span className={`h-2 w-2 rounded-full ${partial ? "bg-amber-500" : success ? "bg-green-500" : "bg-red-500"}`} /><h3 className="text-sm font-medium text-zinc-200">{heading}</h3></div>
-                  {report?.summary && <p className="mt-2 text-sm leading-6 text-zinc-400">{report.summary}</p>}
-                  {report?.message && <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-zinc-300">{report.message}</p>}
-
+                  {heading==="AutoPilot" ? <div className="byline"><FlightMark/>AutoPilot</div> :
+                    <h3 className={partial ? "partial" : success ? "complete" : "failure"}>{heading}</h3>}
+                  {report?.summary && <p>{report.summary}</p>}
+                  {report?.message && <p className="answer">{report.message}</p>}
+                  {success && event.citation?.id===documents.id && documents.source && (documents.source.file || documents.source.sha256) &&
+                    <button className="source-link" onClick={()=>documents.goToPage(event.citation!.page)}>
+                      <FileText size={15}/>View source · Page {event.citation.page}
+                    </button>}
                   {!success && failureHint && <p className="mt-3 text-xs leading-5 text-zinc-400"><span className="font-medium text-zinc-400">Try this:</span> {failureHint}</p>}
                   {report?.planner_note && <p className="mt-2 text-xs text-zinc-400">{report.planner_note}</p>}
                 </article>;
               }
               case "error":
-                return <article role="alert" key={`${index}-error`} className="rounded-lg border border-red-900/60 bg-[#141923] p-4 text-sm text-red-300">{event.message ?? "An unexpected server error occurred."}</article>;
+                return <article role="alert" key={`${index}-error`} className="notice-card">{event.message ?? "An unexpected server error occurred."}</article>;
               default:
                 return null;
             }
@@ -140,7 +148,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
         </div>
       </div>}
       {away && <button className="jump" onClick={jump} aria-label="Jump to latest"><ArrowDown size={17}/></button>}
-      <InputBar welcome={welcome} isRunning={isRunning} loading={loading} approval={!!pendingApproval} isConnected={isConnected} onSubmit={onSubmit}/>
+      <InputBar launcher={launcher} closeLauncher={closeLauncher} documents={documents} welcome={welcome} isRunning={isRunning} loading={loading} approval={!!pendingApproval} isConnected={isConnected} onSubmit={onSubmit}/>
     </section>
   );
 }

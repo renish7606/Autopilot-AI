@@ -1,10 +1,24 @@
 import { useEffect, useState } from "react";
-import { Cpu, Database, Folder, FolderOpen, LoaderCircle, MessageSquare, Plus, RefreshCw, Search, X } from "lucide-react";
-import type { HistoryEntry, SessionInfo } from "../lib/types";
+import { Database, Folder, FolderOpen, LoaderCircle, Plus, RefreshCw, Search, X, ListChecks, Settings, MessageSquare, Home } from "lucide-react";
+import type { AgentEvent, HistoryEntry, SessionInfo } from "../lib/types";
+import { api, type useDashboard } from "../hooks/useDashboard";
 import FlightMark from "./FlightMark";
 import McpPanel from "./McpPanel";
+import Modal from "./Modal";
+
+export type Page = "Tasks" | "Workspace" | "Settings" | "Chats" | null;
 
 interface SidebarProps {
+  page: Page;
+  setPage: (page: Page) => void;
+  model: ReturnType<typeof useDashboard>;
+  events: AgentEvent[];
+  history: HistoryEntry[];
+  compact: boolean;
+  light: boolean;
+  toggleTheme: () => void;
+  showInspector: () => void;
+  onBrowse: (goal: string) => void;
   refreshKey: number;
   activeSessionId: string | null;
   busy: boolean;
@@ -14,36 +28,42 @@ interface SidebarProps {
   onClose: () => void;
 }
 
-interface Status { workspace: string; ollama_available: boolean; model: string; model_ready: boolean }
+
 interface IndexResult {
   indexed_files: number; unchanged_files: number; removed_files: number; skipped_files: number;
   total_chunks: number; error_count: number; errors: string[];
 }
 
-async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch("/api/" + url, init);
-  if (!response.ok) {
-    const detail = await response.json().catch(() => null);
-    throw new Error(detail?.detail || "Request failed (" + response.status + ").");
-  }
-  return response.json();
+
+function Tasks({ events, history, inspect }: { events: AgentEvent[]; history: HistoryEntry[]; inspect: () => void }) {
+  const turns = events.flatMap((event, i) => {
+    if (event.event !== "task_started" || events[i-1]?.event === "approval_required") return [];
+    const end = events.findIndex((e,j) => j>i && e.event==="task_started" && events[j-1]?.event!=="approval_required");
+    const turn = events.slice(i, end<0 ? undefined : end);
+    const last = turn[turn.length-1];
+    const state = last.event === "approval_required" ? "Needs approval" : last.event === "approval_denied" ? "Declined"
+      : last.event === "clarification" ? "Waiting for a reply" : last.event === "error" ? "Failed" : last.report?.status || "Running";
+    return [{ goal: event.goal, state, details: turn.filter(e=>e.event==="step_done").map(e=>e.plan?.description || e.plan?.tool_name) }];
+  });
+  const tasks = [...history.map(e=>({ goal:e.goal, state:e.status, details:[e.summary] })), ...turns].reverse();
+  return <>
+    <p>Current conversation</p>
+    {!tasks.length && <p>No tasks in this chat yet.</p>}
+    {tasks.map(({goal,state,details},i)=><details className="task-row" key={i}>
+      <summary>{goal}<small>{state.replace(/_/g," ")}</small></summary>
+      {details.length ? details.map((step,j)=><p key={j}>{step}</p>) : <p>See the conversation for the latest update.</p>}
+    </details>)}
+    <button className="secondary" onClick={inspect}>Open inspector</button>
+  </>;
 }
 
 export default function Sidebar(props: SidebarProps) {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [directories, setDirectories] = useState<string[]>([]);
-  const [status, setStatus] = useState<Status | null>(null);
-  const [starting, setStarting] = useState(false);
-  const [startError, setStartError] = useState("");
-  async function startModel() {
-    setStarting(true);
-    setStartError("");
-    try {
-      setStatus(await api<Status>("ollama/start", { method: "POST", headers: { "X-AutoPilot-Start": "1" } }));
-    } catch (error) {
-      setStartError(error instanceof Error ? error.message : "Could not start Ollama.");
-    } finally { setStarting(false); }
-  }
+
+  const { status, starting, startModel, startError } = props.model;
+  const {page,setPage} = props;
+  const close = () => setPage(null);
   const [filter, setFilter] = useState("");
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
@@ -62,30 +82,13 @@ export default function Sidebar(props: SidebarProps) {
       .then(data => setDirectories(data.approved_dirs)).catch(() => { if (!signal.aborted) setError("Could not load folders."); });
     return () => controller.abort();
   }, [revision, props.refreshKey]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const signal = controller.signal;
-    const load = () => {
-      if (!document.hidden) api<Status>("status", { signal }).then(setStatus).catch(() => { if (!signal.aborted) setStatus(null); });
-    };
-    load();
-    const timer = window.setInterval(load, 30000);
-    document.addEventListener("visibilitychange", load);
-    return () => {
-      controller.abort();
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", load);
-    };
-  }, [revision]);
-
   const selectSession = async (id: string) => {
     props.onLoading(true);
     setLoadingSession(id);
     setError("");
     try {
       const data = await api<{ history: HistoryEntry[] }>("sessions/" + encodeURIComponent(id) + "/history");
-      props.onSelectSession(id, data.history);
+      close(); props.onSelectSession(id, data.history);
     } catch {
       setError("Could not load session history. Try again.");
     } finally {
@@ -109,20 +112,13 @@ export default function Sidebar(props: SidebarProps) {
 
   const filtered = sessions.filter(item => item.last_goal.toLowerCase().includes(filter.trim().toLowerCase()));
   const sessionLabel = (goal: string) => goal.replace(/^(read|open) ".*[\\/]([^"\\/]+)"$/i, "$1 $2");
-  return <aside className="sidebar">
-    <div className="brand-row"><FlightMark/>AutoPilot <span>AI</span>
-      <button aria-label="Close sessions" className="icon-button mobile-close" onClick={props.onClose}><X size={18}/></button>
-    </div>
-    <div className="sidebar-tools">
-      <button className="new-session" disabled={props.busy} onClick={() => { setFilter(""); props.onNewSession(); }}>
-        <Plus size={17}/>New session
-      </button>
-      <label className="filter"><Search size={16}/>
-        <input type="search" aria-label="Search sessions" placeholder="Search sessions" value={filter} onChange={e => setFilter(e.target.value)}/>
-      </label>
-    </div>
+
+  const chats = <>
+    <label className="filter"><Search size={15}/>
+      <input type="search" aria-label="Search sessions" placeholder="Search chats" value={filter} onChange={e => setFilter(e.target.value)}/>
+    </label>
     <section className="session-list">
-      <div className="section-label">Recent sessions
+      <div className="section-label">Recent chats
         <button onClick={() => setRevision(v => v + 1)} className="icon-button" aria-label="Refresh sessions and approved folders" title="Refresh"><RefreshCw size={14}/></button>
       </div>
       {error && <p role="alert">{error}</p>}
@@ -131,16 +127,52 @@ export default function Sidebar(props: SidebarProps) {
         {filtered.map(item => <button key={item.session_id} disabled={props.busy}
           onClick={() => void selectSession(item.session_id)}
           className="session-item" aria-current={props.activeSessionId === item.session_id ? "true" : undefined}>
-          {loadingSession === item.session_id ? <LoaderCircle size={15} className="animate-spin"/> : <MessageSquare size={15}/>}
+          {loadingSession === item.session_id ? <LoaderCircle size={15} className="animate-spin"/> : null}
           <span className="truncate" title={item.last_goal}>{sessionLabel(item.last_goal) || "Untitled task"}</span>
-          <small title="Saved steps">{item.task_count}</small>
         </button>)}
       </div>
     </section>
-    <section className="workspace scroll">
-      <div className="section-label">Workspace</div>
-      {status?.workspace && <div className="folder" title={status.workspace}><FolderOpen size={16}/><span className="truncate" dir="rtl"><bdi>{status.workspace}</bdi></span></div>}
-      {directories.map(path => <div className="folder" title={path} key={path}><Folder size={16}/><span className="truncate" dir="rtl"><bdi>{path}</bdi></span></div>)}
+
+  </>;
+  const folders = Array.from(new Set([...(status?.workspace ? [status.workspace] : []), ...directories]));
+  const nav = (name: Exclude<Page,null>, Icon: typeof Folder) =>
+    <button title={name} aria-label={name} className="nav-button" onClick={()=>setPage(name)}><Icon size={18}/><span>{name}</span>
+    {name==="Tasks" && props.busy && <i className="light"/>}</button>;
+  return <aside className="sidebar">
+    <div className="brand-row"><FlightMark/>AutoPilot
+      <button aria-label="Close sessions" className="icon-button mobile-close" onClick={props.onClose}><X size={18}/></button>
+    </div>
+    <button className="new-session nav-button" title="New chat" aria-label="New session" disabled={props.busy}
+      onClick={()=>{setFilter("");props.onNewSession()}}><Plus size={18}/><span>New chat</span></button>
+    <nav>
+      {props.compact && <button className="nav-button" title="Home" aria-label="Home" disabled={props.busy} onClick={props.onNewSession}><Home size={18}/></button>}
+      {nav("Chats",MessageSquare)}
+      {nav("Tasks",ListChecks)}
+      {nav("Workspace",Folder)}
+    </nav>
+    {!props.compact && page!=="Chats" && chats}
+    <div className="sidebar-bottom">
+      <McpPanel folders={folders}/>
+      {nav("Settings",Settings)}
+    </div>
+    {page && <Modal title={page} close={close}>
+      {page==="Chats" && chats}
+      {page==="Tasks" && <Tasks events={props.events} history={props.history} inspect={()=>{close();props.showInspector()}}/>}
+      {page==="Settings" && <>
+        <div className="setting">Appearance<button className="secondary" onClick={props.toggleTheme}>{props.light?"Light":"Dark"} · Switch</button></div>
+        <div className="setting">Ollama <span>{status?.model || "Unavailable"}</span></div>
+        <p>{!status ? "Checking model status…" : status.model_ready ? "Local AI is ready." : status.ollama_available ? "Model missing. Run ollama pull "+status.model : "Ollama is offline. File tools are still available."}</p>
+        <div className="row">{status && !status.ollama_available && <button className="primary" disabled={starting} onClick={startModel}>{starting?"Starting…":"Start model"}</button>}
+        <button className="secondary" onClick={props.model.refresh}>Refresh status</button></div>
+        {startError && <p role="alert">{startError}</p>}
+        <p>Ctrl + K opens the quick launcher. Shift + Enter adds a line.</p>
+      </>}
+      {page==="Workspace" && <section className="workspace">
+        <p>Approved folders</p>
+        {folders.map(path=><button key={path} className="folder" title={path} disabled={props.busy}
+          onClick={()=>{close();props.onBrowse(path)}}>
+          {path===status?.workspace?<FolderOpen size={17}/>:<Folder size={17}/>}{path}
+        </button>)}
       <button className="index-button" disabled={indexing} onClick={() => void handleIndex()} title="Refresh the semantic search index for all approved folders">
         {indexing ? <LoaderCircle size={15} className="animate-spin"/> : <Database size={15}/>}
         {indexing ? "Indexing files…" : "Index workspace"}
@@ -149,13 +181,7 @@ export default function Sidebar(props: SidebarProps) {
       {result && <div role="status" className="index-result">Updated {result.indexed_files}, unchanged {result.unchanged_files}, removed {result.removed_files}, skipped {result.skipped_files}. {result.total_chunks} chunks.
         {!!result.error_count && <details><summary>{result.error_count} indexing issues</summary>{result.errors?.map((error,i) => <p key={i}>{error}</p>)}</details>}
       </div>}
-    </section>
-    <McpPanel folders={[...(status?.workspace ? [status.workspace] : []), ...directories]}/>
-    {status?.ollama_available && !status.model_ready && <p className="model-note">Model missing. Run <code>ollama pull {status.model}</code></p>}
-    {startError && !status?.ollama_available && <p className="model-note" role="alert">{startError}</p>}
-    <div className="model" title={status?.model}><Cpu size={17}/>Ollama
-      <span><i className={"light " + (status?.model_ready ? "online" : "")}/>{!status ? "Unknown" : status.model_ready ? "Online" : status.ollama_available ? "Missing model" : "Offline"}</span>
-      {status && !status.ollama_available && <button onClick={() => void startModel()} disabled={starting} aria-label="Start Ollama">{starting ? "Starting…" : "Start"}</button>}
-    </div>
+    </section>}
+    </Modal>}
   </aside>;
 }

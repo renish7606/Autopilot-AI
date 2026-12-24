@@ -194,7 +194,7 @@ export default function McpPanel({ folders }: { folders: string[] }) {
 
   const profile = profiles.find(p => p.id === selected);
   return <>
-    <button className="mcp-entry" onClick={() => { setOpen(true); dialog.current?.showModal(); }}><Cable size={16}/>MCP connections</button>
+    <button aria-label="MCP connections" title="MCP connections" className="nav-button mcp-entry" onClick={() => { setOpen(true); dialog.current?.showModal(); }}><Cable size={18}/><span>MCP connections</span></button>
     <dialog ref={dialog} className="mcp-dialog scroll" aria-label="MCP connections" onClose={() => { setOpen(false); setProfiles([]); }}>
       <div className="panel-title"><span>MCP connections</span>
         <button className="icon-button" onClick={() => dialog.current?.close()} aria-label="Close MCP connections"><X size={18}/></button>
@@ -204,6 +204,7 @@ export default function McpPanel({ folders }: { folders: string[] }) {
       <div className="mcp-selector">
         {profiles.map(item => <button key={item.id} aria-label={item.name} aria-pressed={selected === item.id} onClick={() => setSelected(item.id)}>
           {createElement(connections[item.id].icon, {size: 16})}{item.id === "office" ? "Office" : item.name}
+          <i className={"profile-dot " + item.status} title={item.status}/>
         </button>)}
       </div>
       {profile && <ConnectionSettings key={profile.id} profile={profile} folders={folders}
