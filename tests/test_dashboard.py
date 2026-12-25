@@ -148,6 +148,12 @@ def test_built_dashboard_approvals(tmp_path, monkeypatch):
                 box.fill("What is this about?")
                 box.press("Enter")
                 page.get_by_text("View source · Page 1").wait_for()
+                box.fill("Save it in Word")
+                box.press("Enter")
+                button("Review connection permissions").click()
+                assert button("Microsoft Office").get_attribute("aria-pressed") == "true"
+                assert not manager.settings("office").enabled
+                button("Close MCP connections").click()
                 button("Remove document").click()
                 assert not page.locator(".preview").count()
                 button("New session").click()
