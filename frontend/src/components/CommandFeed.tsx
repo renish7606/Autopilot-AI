@@ -8,6 +8,9 @@ import InputBar, { type ComposerOptions } from "./InputBar";
 import StepCard from "./StepCard";
 
 interface CommandFeedProps extends ComposerOptions {
+  openConnection: (id:string) => void;
+  startModel?: () => void;
+  starting: boolean;
   events: AgentEvent[];
   history: HistoryEntry[];
   loading: boolean;
@@ -36,7 +39,7 @@ function UnsupportedCard({ message }: { message: string }) {
   </article>;
 }
 
-export default function CommandFeed({ events, history, isRunning, isConnected, pendingApproval, loading, onSubmit, onApprove, onDeny, documents, launcher, closeLauncher }: CommandFeedProps) {
+export default function CommandFeed({ events, history, isRunning, isConnected, pendingApproval, loading, onSubmit, onApprove, onDeny, documents, launcher, closeLauncher, openConnection, startModel, starting }: CommandFeedProps) {
   const scroll = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(false);
   const last = events[events.length - 1];
@@ -129,6 +132,10 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                     <h3 className={partial ? "partial" : success ? "complete" : "failure"}>{heading}</h3>}
                   {report?.summary && <p>{report.summary}</p>}
                   {report?.message && <p className="answer">{report.message}</p>}
+                  {last === event && report?.connection && <button className="source-link"
+                    onClick={()=>openConnection(report.connection!)}>Review connection permissions</button>}
+                  {last === event && startModel && (!success || partial) && /start ollama|ollama serve/i.test(report?.message ?? "") &&
+                    <button className="source-link" disabled={starting} onClick={startModel}>{starting?"Starting…":"Start Ollama"}</button>}
                   {success && event.citation?.id===documents.id && documents.source && (documents.source.file || documents.source.sha256) &&
                     <button className="source-link" onClick={()=>documents.goToPage(event.citation!.page)}>
                       <FileText size={15}/>View source · Page {event.citation.page}

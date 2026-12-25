@@ -50,6 +50,7 @@ export default function Layout(props: LayoutProps) {
   const [loading, setLoading] = useState(false);
   const [view, setView] = useState(0);
   const [page, setPage] = useState<Page>(null);
+  const [connection, setConnection] = useState<{id:string} | null>(null);
   const [light, setLight] = useState(()=>localStorage.getItem("autopilot.theme")==="light");
   const [launcher, setLauncher] = useState(false);
   const [source, setSource] = useState<Source | null>(null);
@@ -145,7 +146,7 @@ export default function Layout(props: LayoutProps) {
     onDragOver={e=>{if(e.dataTransfer.types.includes("Files"))e.preventDefault()}}
     onDrop={e=>{e.preventDefault();if(!busy && e.dataTransfer.files[0] && !document.querySelector("dialog:modal"))attach(e.dataTransfer.files[0])}}>
     <Panel name="sessions" open={sidebar} modal={narrow} close={() => setSidebar(false)}>
-      <Sidebar refreshKey={props.refreshKey} activeSessionId={props.activeSessionId} busy={busy}
+      <Sidebar refreshKey={props.refreshKey} activeSessionId={props.activeSessionId} busy={busy} connection={connection}
         page={page} setPage={setPage} compact={compact} model={model} events={props.events} history={props.history}
         light={light} toggleTheme={toggleTheme} showInspector={inspect}
         onBrowse={workspace=>{if(props.connected) submit("List files in workspace",{workspace,planner:"heuristic"});else setNotice("Reconnect before browsing.")}}
@@ -161,6 +162,8 @@ export default function Layout(props: LayoutProps) {
         onSettings={()=>{setSidebar(true);setPage("Settings")}}/>
       {model.startError && !model.status?.ollama_available && <p role="alert" className="alert-line">{model.startError}</p>}
       <CommandFeed key={view} events={props.events} history={props.history} isRunning={props.isRunning}
+        openConnection={id=>{setSidebar(true);setConnection({id})}}
+        startModel={model.status?.ollama_available ? undefined : model.startModel} starting={model.starting}
         loading={loading} isConnected={props.connected} pendingApproval={props.pendingApproval}
         documents={{source, id:sourceKey, open, attach, detach, excerpt, page:number, goToPage}}
         launcher={launcher} closeLauncher={()=>setLauncher(false)}

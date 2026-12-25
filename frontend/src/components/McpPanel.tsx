@@ -169,12 +169,19 @@ function ConnectionSettings({ profile, folders, onUpdate }: {
   </div>;
 }
 
-export default function McpPanel({ folders }: { folders: string[] }) {
+export default function McpPanel({ folders, requestOpen }: { folders: string[]; requestOpen: {id:string} | null }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [selected, setSelected] = useState("git");
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!requestOpen || !Object.prototype.hasOwnProperty.call(connections, requestOpen.id)) return;
+    setSelected(requestOpen.id);
+    setOpen(true);
+    dialog.current?.showModal();
+  }, [requestOpen]);
 
   useEffect(() => {
     if (!open) return;

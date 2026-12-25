@@ -55,6 +55,7 @@ export interface StepReport {
 }
 
 export interface AgentReport {
+  connection?: string;
   status: string;
   goal: string;
   session_id?: string;

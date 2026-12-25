@@ -65,7 +65,7 @@ export default function InputBar({ welcome, isRunning, isConnected, approval, lo
     if (launcher) close();
     // File questions use only the bounded excerpt. Explicit PC operations keep the normal approval flow.
     const question = !!source && (!!source.file || (!/\.pdf\b/i.test(value) &&
-      /^(what|who|where|when|which|why|how|explain|summari[sz]e (it|this|the (file|document|pdf|page))|describe|quiz|tell me)\b/i.test(value)));
+      /^(what|who|where|when|which|why|how|explain|summari[sz]e (it|this|the (file|document|pdf|page))|describe|quiz|tell me|(?:prepare|generate|give me|create|make|ask me|list) (?:\d+|some|five|ten|twenty) (?:interview |practice |quiz )?questions)\b/i.test(value)));
     if (question && !excerpt) {documents.open(source);return}
     onSubmit(value, {planner,...(question?{document_text:excerpt,citation:{id:documents.id,page:documents.page}}:{})});
     if (!launcher) setGoal("");

@@ -9,6 +9,7 @@ import Modal from "./Modal";
 export type Page = "Tasks" | "Workspace" | "Settings" | "Chats" | null;
 
 interface SidebarProps {
+  connection: {id:string} | null;
   page: Page;
   setPage: (page: Page) => void;
   model: ReturnType<typeof useDashboard>;
@@ -152,7 +153,7 @@ export default function Sidebar(props: SidebarProps) {
     </nav>
     {!props.compact && page!=="Chats" && chats}
     <div className="sidebar-bottom">
-      <McpPanel folders={folders}/>
+      <McpPanel folders={folders} requestOpen={props.connection}/>
       {nav("Settings",Settings)}
     </div>
     {page && <Modal title={page} close={close}>
