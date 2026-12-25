@@ -25,6 +25,7 @@ from autopilot_ai.approvals import resume_preview
 from autopilot_ai.approved_apps import load_approved_apps
 from autopilot_ai.approved_dirs import load_approved_dirs
 from autopilot_ai.conversation import ConversationSession
+from autopilot_ai.intent import TaskRequest, word_target
 from autopilot_ai.memory import TaskMemory
 from autopilot_ai.connectors import manager as mcp_runtime
 from autopilot_ai.connectors.catalog import SERVERS
@@ -142,15 +143,20 @@ async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
     _pending_approvals.pop(session_id, None)
     try:
         await _send_event(ws, "session_created", session_id=session_id)
-        if excerpt is not None:
+        if excerpt is not None and not word_target(goal):
             # Browser attachments are data only. Never route their content into a tool planner.
             await _send_event(ws, "task_started", goal=goal, session_id=session_id)
             await _send_event(ws, "planning", planner="local AI")
-            answer = await asyncio.to_thread(questions.ask, *questions.document_prompt(excerpt, goal))
-            report = {"status": "answered" if answer else "error", "goal": goal,
-                      "message": answer or questions.MODEL_HELP, "planner": "document"}
+            report = await asyncio.to_thread(questions.question_list, excerpt, goal)
+            if report is None:
+                answer = await asyncio.to_thread(questions.ask, *questions.document_prompt(excerpt, goal))
+                report = {"status": "answered" if answer else "error", "message": answer or questions.MODEL_HELP,
+                          "answer": answer}
+            if report["status"] == "completed":
+                report["status"] = "answered"
+            report.update(goal=goal, planner="document")
             await asyncio.to_thread(session.record, goal, report)
-            await _send_event(ws, "task_completed" if answer else "task_failed", report=report)
+            await _send_event(ws, "task_failed" if report["status"] == "error" else "task_completed", report=report)
             return
         await _run_and_report(ws, session, goal, workspace, planner, False)
     finally:
@@ -230,7 +236,7 @@ async def _run_and_report(
         return
 
     try:
-        def run_task(task_goal: str) -> dict[str, Any]:
+        def run_task(task_goal: TaskRequest) -> dict[str, Any]:
             approved_dirs = load_approved_dirs()
             if preview is not None:
                 return resume_preview(preview, workspace, approved_dirs, remember_app=remember_app)
