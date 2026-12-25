@@ -2,6 +2,7 @@
 
 import os
 import stat
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +18,40 @@ class AmbiguousSearchScope(ValueError):
 
 
 class AmbiguousReadFile(ValueError):
-    def __init__(self, requested: str, candidates: list[Path]) -> None:
+    def __init__(self, requested: str, candidates: list[Path], *, suggestions=False) -> None:
         super().__init__(requested)
         self.requested = requested
         self.candidates = candidates
+        self.suggestions = suggestions
+
+
+def _suggest_files(policy, requested):
+    """Only suggest nearby names in the requested folder. Never pick one automatically."""
+    if not requested.suffix or not 3 <= len(requested.stem) <= 120 or ".." in requested.parts:
+        return []
+    suggestions = {}
+    matcher = SequenceMatcher(b=requested.stem.casefold())
+    for index, root in enumerate(policy.approved_roots):
+        if requested.is_absolute() and not requested.is_relative_to(root):
+            continue
+        parent = requested.parent.relative_to(root) if requested.is_absolute() else requested.parent
+        try:
+            folder = policy.resolve(str(parent), index)
+            if folder != root / parent:
+                continue
+            for count, candidate in enumerate(folder.iterdir()):
+                if count >= 3000:
+                    break
+                if candidate.suffix.lower() != requested.suffix.lower() or len(candidate.stem) > 150:
+                    continue
+                matcher.set_seq1(candidate.stem.casefold())
+                if matcher.quick_ratio() < .75 or matcher.ratio() < .72:
+                    continue
+                if not is_link(candidate) and candidate.is_file():
+                    suggestions[candidate] = matcher.ratio()
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return sorted(suggestions, key=lambda p: (-suggestions[p], str(p)))[:5]
 
 
 def _resolve_read_scope(policy: PathPolicy, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -35,6 +66,10 @@ def _resolve_read_scope(policy: PathPolicy, arguments: dict[str, Any]) -> dict[s
             absolute = requested.resolve(strict=True)
             if absolute != requested or is_link(requested):
                 raise PolicyError("The selected file path now points to a different location.")
+        except FileNotFoundError as exc:
+            if suggestions := _suggest_files(policy, requested):
+                raise AmbiguousReadFile(requested.name, suggestions, suggestions=True) from exc
+            raise PolicyError("The requested file does not exist or cannot be resolved.") from exc
         except (OSError, RuntimeError) as exc:
             raise PolicyError("The requested file does not exist or cannot be resolved.") from exc
         for index, root in enumerate(policy.approved_roots):
@@ -77,6 +112,8 @@ def _resolve_read_scope(policy: PathPolicy, arguments: dict[str, Any]) -> dict[s
 
     candidates = list(matches.values())
     if not candidates:
+        if suggestions := _suggest_files(policy, requested):
+            raise AmbiguousReadFile(requested.name, suggestions, suggestions=True)
         raise PolicyError(
             f"No file named '{requested.name}' was found inside the approved directories. "
             "Set --workspace or approve the directory containing the file."

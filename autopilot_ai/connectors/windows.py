@@ -5,6 +5,14 @@ import sys
 import time
 
 
+class WindowChoices(ValueError):
+    """Distinct titles that can be selected before an action is previewed."""
+
+    def __init__(self, titles):
+        super().__init__("Which window do you mean?")
+        self.titles = titles
+
+
 def available():
     if sys.platform != "win32":
         raise ValueError("Windows MCP requires a Windows desktop and pywin32.")
@@ -60,6 +68,11 @@ def bind_window(args):
         matches = [w for w in windows() if name and name in w["title"].casefold()]
         if len(matches) == 1:
             args["title"] = matches[0]["title"]
+    if len(matches) > 1 and "action" in args and not args["handle"] and not args["pid"]:
+        titles = [item["title"] for item in matches]
+        if len(set(titles)) == len(titles) and all(
+                not any(c in title for c in '"\r\n') and 0 < len(title) <= 512 for title in titles):
+            raise WindowChoices(titles[:60])
     if len(matches) != 1:
         raise ValueError("Choose an exact, unique visible window title from List open windows.")
     target = matches[0]

@@ -1,0 +1,102 @@
+"""Read-only discovery and document work with a separately reviewed Word export."""
+
+from pathlib import Path
+import re
+
+from .agent import execute_steps, tool_step
+from .connectors.catalog import direct_step
+from .conversation import _answer_from_read
+from .intent import Discovery, WordDraft
+from .planner import _requested_extensions
+
+
+def preview_word(draft: WordDraft, policy, registry):
+    """Model output is a data field, never a command or a destination."""
+    if not draft.content.strip() or len(draft.content) > 12000:
+        return {"goal": draft.goal, "status": "error",
+                "message": "Please generate a shorter, nonempty answer before saving it."}
+    step = tool_step("mcp_word_write", {"path": draft.filename, "content": draft.content},
+                     "Save the reviewed answer in a new Word document.")
+    return execute_steps(draft.goal, policy, registry, [step], "document")
+
+
+def _extensions(kind):
+    aliases = {"photo": "photos", "spreadsheet": ".xlsx", "spreadsheets": ".xlsx",
+               "excel file": ".xlsx", "excel files": ".xlsx", "presentation": ".pptx", "presentations": ".pptx"}
+    return _requested_extensions("Find " + aliases.get(kind, kind.replace("pfd", "pdf")))
+
+
+def _search_args(request: Discovery):
+    args = {"path": request.folder or ".", "max_results": 500}
+    if request.folder:
+        args["root_index"] = 0
+    if request.topic:
+        args.update(query=request.topic.split()[0], match_mode="contains")
+    else:
+        args["extensions"] = _extensions(request.kind)
+    return args
+
+
+def _relevant(request, path):
+    if not request.topic:
+        return True
+    if request.kind in {"resume", "cv"}:
+        return path.suffix.lower() in {".pdf", ".docx", ".md", ".txt"} and (
+            request.topic != "cv" or "cv" in re.split(r"[\W_]+", path.stem.lower()))
+    return (path.suffix.lower() in (_extensions(request.kind) or [])
+            and all(token in path.stem.lower() for token in request.topic.replace("preparation", "prep").split()))
+
+
+def run_discovery(goal, request, policy, registry):
+    search = tool_step("search_files", _search_args(request), "Find matching files in approved folders.")
+    found = execute_steps(goal, policy, registry, [search], "heuristic")
+    if found["status"] != "completed":
+        if found["status"] == "partially_completed":
+            found["message"] = "The scan was incomplete. Narrow the search to a smaller approved folder."
+        return found
+    paths = [Path(p) for p in found["tool_result"]["output"]["matches"] if _relevant(request, Path(p))]
+    if request.action == "count":
+        found["message"] = f"Found {len(paths)} matching file{'s' if len(paths) != 1 else ''}."
+        return found
+    if not paths:
+        found["message"] = "No matching documents found. Try a shorter name or another approved folder."
+        if request.action or request.order:
+            found["status"] = "partially_completed"
+        if request.topic:
+            found["matching_paths"] = []
+        return found
+    if request.order:
+        try:
+            times = {p: p.stat().st_mtime_ns for p in paths}
+        except OSError:
+            return {**found, "status": "partially_completed",
+                    "message": "A file changed during the search. Please search again."}
+        stamp = (min if request.order == "oldest" else max)(times.values())
+        paths = [p for p in paths if times[p] == stamp]
+    found["matching_paths"] = list(map(str, paths))
+    if not request.action and not request.order:
+        if request.topic:
+            found["message"] = "Matching documents\n" + "\n".join(found["matching_paths"])
+        return found
+    if len(paths) > 1:
+        return {"goal": goal, "status": "clarification_required", "steps": [found],
+                "candidate_kind": "read_file", "candidates": found["matching_paths"],
+                "requested_tool": request.action or "search_result", "export": request.export,
+                "question": "Which file should I use?"}
+    path = str(paths[0])
+    if not request.action:
+        label = "Oldest" if request.order == "oldest" else "Most recently modified"
+        found.update(selected_path=path, message=f"{label} matching file\n{path}\nYou can ask me to read or summarize it.")
+        return found
+
+    read = direct_step(f'read "{path}"') or tool_step("read_file_contents", {"path": path})
+    result = execute_steps(goal, policy, registry, [read], "heuristic")
+    if result["status"] == "completed" and request.action != "read":
+        _answer_from_read(goal, request.action, result)
+    steps = [found, result]
+    if request.export and result.get("answer"):
+        draft = WordDraft(goal, request.export, result["answer"])
+        return {**preview_word(draft, policy, registry), "steps": steps, "answer": draft.content}
+    return {"goal": goal, "planner": "heuristic", "steps": steps, "status": result["status"],
+            "message": result.get("message", f"Read {path}."), "answer": result.get("answer"),
+            "approved_roots": found["approved_roots"]}

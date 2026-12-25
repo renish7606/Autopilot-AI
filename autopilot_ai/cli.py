@@ -401,7 +401,9 @@ def format_report(report: dict) -> str:
                 if content_truncated:
                     lines.append(f"Preview limited to 500 characters ({len(content)} total); use --debug to inspect the full plan.")
         lines.append("Review " + json.dumps(plan.get("arguments", {}), ensure_ascii=True))
-        if report.get("planner") == "langgraph_react":
+        if report.get("planner") == "document":
+            lines.append("Use --interactive to review and confirm this exact Word draft.")
+        elif report.get("planner") == "langgraph_react":
             lines.append("Use --interactive to confirm model-selected actions.")
         else:
             lines.append("Next: review the planned change, then rerun the same task with --approve.")
@@ -410,7 +412,8 @@ def format_report(report: dict) -> str:
         candidates = report.get("candidates", [])
         if candidates:
             candidate_kind = report.get("candidate_kind", report.get("scope_kind", "folder_scope"))
-            heading = "Matching search results:" if candidate_kind == "search_result" else ("Matching approved files:" if candidate_kind == "read_file" else "Matching approved folders:")
+            heading = {"window": "Matching windows:", "search_result": "Matching search results:",
+                       "read_file": "Matching approved files:"}.get(candidate_kind, "Matching approved folders:")
             lines.append(heading)
             lines.extend(f"  {index}) {candidate}" for index, candidate in enumerate(candidates, start=1))
             if not report.get("follow_up_question"):

@@ -1,6 +1,7 @@
 """Shared task entry point and validated step executor for every planner."""
 
 from pathlib import Path
+from dataclasses import replace
 import re
 import time
 from typing import Any
@@ -10,8 +11,10 @@ from .contracts import PlanStep
 from .connectors import manager as mcp_runtime
 from .connectors.catalog import CLOUD, TOOLS as MCP_TOOLS, direct_step
 from .connectors.verification import verify_mcp
+from .connectors.windows import WindowChoices
 from .scopes import AmbiguousReadFile, AmbiguousSearchScope, _resolve_read_scope, _resolve_search_scope
 from .routing import route_request
+from .intent import FolderChoice, TaskRequest, WordDraft, discover, informal_command
 from . import questions
 from .session_state import candidate_index
 from .planner import ClarificationRequired, ModelPlannerError, PlanningError, plan_goal_steps, plan_with_ollama, plan_with_ollama_steps
@@ -27,24 +30,44 @@ from .verifier import (
 
 
 def run_goal(
-    goal: str,
+    goal: TaskRequest,
     workspace: Path,
     planner: str = "auto",
     approved_dirs: tuple[Path, ...] | list[Path] = (),
     approved: bool = False,
     desktop_delay_seconds: int = 0,
 ) -> dict[str, Any]:
+    request = goal
+    goal = request if isinstance(request, str) else request.goal
     try:
         policy = PathPolicy(workspace, approved_dirs)
     except (PolicyError, OSError, ValueError) as exc:
         return {"status": "denied", "goal": goal, "message": f"Approved directory rejected: {exc}"}
     registry = ToolRegistry(policy)
-    from .react import parse_file_workflow, run_file_workflow
 
     if planner not in {"auto", "heuristic", "ollama", "langgraph"}:
         return {"status": "error", "goal": goal, "message": f"Unknown planner: {planner}"}
     if not isinstance(desktop_delay_seconds, int) or isinstance(desktop_delay_seconds, bool) or not 0 <= desktop_delay_seconds <= 30:
         return {"status": "error", "goal": goal, "message": "Desktop delay must be an integer from 0 to 30 seconds."}
+    if isinstance(request, WordDraft):
+        from .workflows import preview_word
+        return preview_word(request, policy, registry)
+    auto = planner == "auto" and not desktop_delay_seconds
+    if (auto or isinstance(request, FolderChoice)) and (discovery := discover(goal)):
+        from .workflows import run_discovery
+        if isinstance(request, FolderChoice):
+            discovery = replace(discovery, folder=request.folder)
+        return run_discovery(goal, discovery, policy, registry)
+    normalized = informal_command(goal) if auto else goal
+    result = _dispatch(normalized, workspace, policy, registry, planner, approved, desktop_delay_seconds)
+    if normalized != goal:
+        result["goal"] = goal
+    return result
+
+
+def _dispatch(goal, workspace, policy, registry, planner, approved, desktop_delay_seconds):
+    from .react import parse_file_workflow, run_file_workflow
+
     mcp_step = direct_step(goal)
     if mcp_step:
         report = execute_steps(goal, policy, registry, [mcp_step], "mcp", approved=approved,
@@ -81,6 +104,13 @@ def run_goal(
             tool, arguments, question = web
             report = execute_steps(goal, policy, registry, [tool_step(tool, arguments)], "heuristic")
             questions.answer_web(report, question)
+            if (planner == "auto" and tool == "open_webpage" and report["status"] in {"failed", "partially_completed"}
+                    and (query := questions.score_fallback(arguments["url"], question))):
+                fallback = execute_steps(goal, policy, registry, [tool_step("search_web", {"query": query})], "heuristic")
+                questions.answer_web(fallback, query)
+                return {"goal": goal, "planner": "heuristic", "steps": [report, fallback],
+                        "status": fallback["status"], "approved_roots": report["approved_roots"],
+                        "message": "The page didn't confirm the score. I tried public search.\n" + fallback.get("message", "")}
             return report
         if shopping := questions.shopping_search(goal):
             report = execute_steps(goal, policy, registry, [tool_step("search_web", shopping[0])], "heuristic")
@@ -244,7 +274,8 @@ def execute_steps(
                 return {
                     "status": "clarification_required",
                     "goal": goal,
-                    "question": f"More than one approved file matches '{exc.requested}'. Specify its relative path or full path.",
+                    "question": (f"I couldn't find '{exc.requested}'. Did you mean one of these files?" if exc.suggestions
+                                 else f"More than one approved file matches '{exc.requested}'. Specify its relative path or full path."),
                     "candidates": [str(candidate) for candidate in exc.candidates],
                     "candidate_kind": "read_file", "requested_tool": step.tool_name,
                 }
@@ -268,8 +299,16 @@ def execute_steps(
                     return {"status": "denied", "goal": goal, "message": "Cloud queries require an explicit request."}
             try:
                 authorization = mcp_runtime.manager.authorize(policy, step.tool_name, step.arguments)
+            except WindowChoices as exc:
+                return {"status": "clarification_required", "goal": goal, "question": str(exc),
+                        "candidate_kind": "window", "candidates": exc.titles, "action": step.arguments["action"]}
             except (ValueError, OSError, RuntimeError) as exc:
-                return {"status": "denied", "goal": goal, "message": str(exc)}
+                failure = {"status": "denied", "goal": goal, "message": str(exc)}
+                if "MCP connections" in str(exc):
+                    failure["connection"] = MCP_TOOLS[step.tool_name].server
+                if "Destination already exists" in str(exc):
+                    failure["message"] += _suggest_name(Path(step.arguments["path"]), policy.approved_root)
+                return failure
         # Derive permission from the validated operation, never model-supplied flags.
         requires_approval = step.tool_name in APPROVAL_TOOLS
         risk_level = "medium" if requires_approval else "low"
@@ -300,7 +339,8 @@ def execute_steps(
                 if mode == "create_new" and target.exists():
                     return {
                         "status": "clarification_required", "goal": goal,
-                        "question": f"{target.name} already exists. Specify whether to append to it or overwrite it, and include the new content.",
+                        "question": f"{target.name} already exists. Specify whether to append to it or overwrite it, and include the new content."
+                                    + _suggest_name(target, policy.approved_root),
                     }
                 if not target.parent.is_dir():
                     raise PolicyError("The destination parent must already exist inside the workspace.")
@@ -448,6 +488,15 @@ def execute_steps(
     if planner_note:
         report["planner_note"] = planner_note
     return report
+
+
+def _suggest_name(path, root):
+    path = root / path
+    for index in range(2, 102):
+        alternative = path.with_name(f"{path.stem}-{index}{path.suffix}")
+        if not alternative.exists():
+            return f" Try {alternative.name}."
+    return ""
 
 
 def _matches_intent(proposed, expected, registry: ToolRegistry) -> bool:
