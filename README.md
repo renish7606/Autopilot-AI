@@ -227,7 +227,7 @@ Build the frontend, then start the local server:
 python -m autopilot_ai.web
 ~~~
 
-Open **http://localhost:8000**. If the local server is already running, refresh the page after rebuilding.
+Open **http://127.0.0.1:8000**. Restart the local server after Python changes and refresh the page after rebuilding the dashboard.
 
 ### Using the dashboard
 
@@ -239,6 +239,40 @@ Open **http://localhost:8000**. If the local server is already running, refresh 
 - Use **Index workspace** to update semantic search across approved folders. Expand any indexing issues to see the reported errors.
 
 ### Questions and documents in Auto mode
+
+#### Phase 7 conversations
+
+Enter one request per turn. Auto recognizes common English and Hinglish phrases, including some spelling mistakes. These examples use approved folders and work without a model for the search itself.
+
+| Request | Result |
+|---|---|
+| Show me my downloaded PDFs | Search the approved Downloads folder |
+| Bro, check my downloads for PDF files | Search the same folder |
+| Downloads me kitni PDF hai? | Count matching files after a complete scan |
+| Find my latest interview preparation PDF in Downloads | Select the most recently modified matching file, asking you to choose if timestamps tie |
+| Minimize Chrome | Select a matching window and preview the action if permission is enabled |
+
+Try this sequence in one chat with a readable document and Ollama running.
+
+~~~text
+Find my latest interview preparation PDF in Downloads
+Summarize it
+Explain the machine learning section
+Prepare 20 interview questions from it
+Save those questions in Word
+~~~
+
+You can also ask **Find the latest resume in Downloads, improve its content and save it as Revised.docx**. Auto searches filenames, reads the selected document, asks the local model to rewrite its text and shows the proposed Word contents. Check the draft before approving. The Office connection needs Word write permission and Office read permission for a DOCX source. A new file is created in the workspace only after approval. The original stays unchanged. Use the dashboard or interactive CLI to approve the exact draft.
+
+Document answers use up to 6,000 characters of extracted text or the active PDF page. A long document may be only partly covered. Ask for 1 to 30 interview questions at a time. Auto checks the count and removes exact duplicates. It reports a partial result if the model falls short. Check the questions for accuracy and similar wording. The generated Word file contains text and does not preserve the source layout. These workflows support specific combinations of steps.
+
+**Make it shorter** and **Give me an example** use the last local answer. **Save it in Word** proposes Answer.docx. Use **Save it as Questions.docx** to choose a new name. The latest local answer (up to 12,000 characters) can persist in the session's local SQLite context. **Forget context** clears the selection and remembered answer. Existing task history remains. Cloud results are excluded from this memory.
+
+If an exact local filename is missing, AutoPilot can suggest similar names in the requested folder or approved roots. Choose a match before the read proceeds. **Review connection permissions** opens the relevant MCP profile without changing its settings. **Start Ollama** starts the local service on request. Neither action resends the original task.
+
+For recognized cricket scores on Cricbuzz and ESPNcricinfo, Auto can retry an unavailable score using public search with the teams and match format. The fallback query omits the original page URL. Always check match dates.
+
+#### More examples
 
 - **What is machine learning?** asks the local model directly. The model has no live data or access to your desktop during a chat answer.
 - **Read PDF Interview_Prep at Downloads** looks for Interview_Prep.pdf in an approved Downloads folder. **Summarize Interview_Prep.pdf** and **Summarize it** use a verified read. A preview remains available if the model is unavailable.
