@@ -14,7 +14,7 @@ PROJECT = sha256(str(Path(__file__).resolve().parents[2]).casefold().encode()).h
 
 
 def _target(server):
-    if server not in CLOUD:
+    if server not in CLOUD and server not in {"ai-openai", "ai-gemini"}:
         raise ValueError("Unknown cloud connection.")
     return f"AutoPilotAI/{PROJECT}/{server}"
 
