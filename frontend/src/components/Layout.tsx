@@ -7,6 +7,7 @@ import DocumentPane from "./DocumentPane";
 import { useDashboard } from "../hooks/useDashboard";
 import { documentFrom, type Source } from "../lib/documents";
 import StatusBar from "./StatusBar";
+import { ModelSettings } from "./AiModels";
 
 interface LayoutProps {
   activeSessionId: string | null;
@@ -142,7 +143,7 @@ export default function Layout(props: LayoutProps) {
     if (number!==value) { setNumber(value); setExcerpt(""); }
     setPreview(true);setInspector(false);
   }
-  return <main className={"shell"+(compact?" compact":"")+(preview?" split":"")}
+  return <ModelSettings localModel={model.status?.model}><main className={"shell"+(compact?" compact":"")+(preview?" split":"")}
     onDragOver={e=>{if(e.dataTransfer.types.includes("Files"))e.preventDefault()}}
     onDrop={e=>{e.preventDefault();if(!busy && e.dataTransfer.files[0] && !document.querySelector("dialog:modal"))attach(e.dataTransfer.files[0])}}>
     <Panel name="sessions" open={sidebar} modal={narrow} close={() => setSidebar(false)}>
@@ -184,5 +185,5 @@ export default function Layout(props: LayoutProps) {
       <Inspector events={props.events} history={props.history} onClose={() => setInspector(false)}/>
     </Panel>
     {notice && <div className="toast" role="status">{notice}</div>}
-  </main>;
+  </main></ModelSettings>;
 }

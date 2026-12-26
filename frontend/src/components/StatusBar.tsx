@@ -29,7 +29,7 @@ export default function StatusBar(p: StatusBarProps) {
       <button className="connection" title={p.status?.model || "Local model status"} disabled={p.starting}
         onClick={offline ? p.startModel : p.onSettings}>
         <i className={"light " + (p.status?.model_ready ? "online" : "")}/>
-        {!p.status ? "Model status" : p.status.model_ready ? <>Local AI ready<span className="sr-only">Online</span></>
+        {!p.status ? "Model status" : p.status.model_ready ? <>Ollama ready<span className="sr-only">Online</span></>
           : p.starting ? "Starting…" : offline ? "Start Ollama" : "Model missing"}
       </button>
     </> : <button className="connection reconnect" onClick={p.reconnect}><RefreshCw size={14}/>Reconnect</button>}

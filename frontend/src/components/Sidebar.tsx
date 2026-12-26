@@ -4,6 +4,7 @@ import type { AgentEvent, HistoryEntry, SessionInfo } from "../lib/types";
 import { api, type useDashboard } from "../hooks/useDashboard";
 import FlightMark from "./FlightMark";
 import McpPanel from "./McpPanel";
+import AiModels from "./AiModels";
 import Modal from "./Modal";
 
 export type Page = "Tasks" | "Workspace" | "Settings" | "Chats" | null;
@@ -166,6 +167,7 @@ export default function Sidebar(props: SidebarProps) {
         <div className="row">{status && !status.ollama_available && <button className="primary" disabled={starting} onClick={startModel}>{starting?"Starting…":"Start model"}</button>}
         <button className="secondary" onClick={props.model.refresh}>Refresh status</button></div>
         {startError && <p role="alert">{startError}</p>}
+        <AiModels/>
         <p>Ctrl + K opens the quick launcher. Shift + Enter adds a line.</p>
       </>}
       {page==="Workspace" && <section className="workspace">
