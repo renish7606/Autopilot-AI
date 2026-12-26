@@ -238,6 +238,51 @@ Open **http://127.0.0.1:8000**. Restart the local server after Python changes an
 - **Connected** indicates the browser connection to the local agent. The **Ollama** indicator checks both the service and the configured model. When offline, click **Start** beside Ollama to launch the installed Ollama server on the standard loopback port. This does not install a model or configure startup. **Reconnect** retries the agent connection without resending your task. If a connection drops mid-task, check history before repeating it.
 - Use **Index workspace** to update semantic search across approved folders. Expand any indexing issues to see the reported errors.
 
+### AI providers in Settings
+
+The dashboard defaults to **Auto**. Try **Explain LangGraph in detail**, then **Give me an example**. The composer shows the expected model for general questions. Generated chat answers show which provider and model responded. No API key is required for Ollama or direct Windows tools. After updating an existing checkout, install the current requirements in the project virtual environment, rebuild the dashboard and restart the backend.
+
+For **Gold price today**, specify the market or reply **in rupees** or **in USD** in the same session. AutoPilot searches the public web for a dated quote using the metal, date, market and unit. The Indian gold search defaults to 24K per gram. The USD search uses troy ounces. The answer identifies matching search excerpts or says when a quote cannot be verified. Check the linked source for current rates. Ordinary model answers have no live market feed.
+
+1. Open **Settings → AI models** and expand **Gemini** or **OpenAI**. Create an API key in [Google AI Studio](https://aistudio.google.com/apikey) or the [OpenAI developer platform](https://platform.openai.com/api-keys). Paste it only in the matching password field.
+2. Choose **Test connection**. The backend contacts the provider's model listing endpoint. No chat or document is sent during testing. A successful listing does not guarantee generation access, available credits or support for all output formats.
+3. Select a text model and choose **Save model**. AutoPilot verifies the list again before updating Windows Credential Manager. For a saved connection, leave the key field empty to test it or switch models. To rotate the key, enter its replacement and repeat the test and save steps.
+4. Select a default for answers or choose the provider in the composer for the current chat. Try **Explain supervised learning**. Review the model, message and instructions. **Share once** authorizes this specific request. **Deny** cancels without contacting the inference endpoint. A review expires after five minutes.
+5. To disconnect, choose **Remove key → Confirm removal**. This deletes the local credential. Revoke the original key in the provider console if needed.
+
+Cloud answers use the official Python SDKs, OpenAI Responses or Gemini generateContent. They can include the selected page, a document excerpt, previous answer or web text when relevant. Review the full text before sharing. Normal conversation history and the last answer can be saved in local SQLite. The browser stores the default provider name. The key is submitted to the local backend for testing and saving and is never returned by the settings API. Saved credentials are per Windows user and checkout. Other programs running as that Windows user may have access to the vault.
+
+Embeddings, Gmail and Drive processing and the CLI keep their existing local model paths. Other tools such as web search and connected services still use their own networks and permissions. Selecting a cloud answer provider grants no desktop permission. Word exports and other changes still require their normal reviews. Cloud usage may be billed under the provider's account and data policies.
+
+### Phase 8.5–8.8 provider controls
+
+Open **Settings → AI models**. These controls persist in the local database across dashboard sessions.
+
+- **8.5 · Auto routing** lets you set separate preferences for general questions and app planning. Both default to Gemini first. If its key is missing, Auto checks OpenAI, then uses local processing. Choose OpenAI first to reverse that order, or choose Ollama for questions and local shortcuts for app planning.
+- **8.6 · AI privacy** defaults to **Review every request**. Auto keeps document and tool context local. Select a cloud model explicitly to review and share an excerpt. **Keep context local** also keeps previous answers local even with a cloud model selected. New questions and app commands still require review before sharing. **Local AI only** blocks dashboard cloud generation, cloud planning and key tests. Web searches and connected tools have separate permissions.
+- **8.7 · If unavailable** defaults to **Ask before switching**. After a temporary outage, timeout or rate limit, Auto can offer one other connected cloud model, or Ollama for questions. Each switch requires a new approval. Choose **Stop** to disable offers. Denials, rejected keys and manually selected models never trigger a backup request.
+- **8.8 · Model usage** shows dashboard generation and planning attempts by model for today or the last 7 or 30 UTC days. It includes failures, average request time and available token counts. A backup counts as a separate attempt. Key tests, direct tools and approval wait time are excluded. Tracking starts enabled. Turn off **Track usage locally** to pause it or use **Clear usage** to remove the counters. They contain no prompts, replies or API keys. Chat history is separate. Check the provider's billing page for charges.
+
+### App planning and follow-ups
+
+Use **Auto**, **Gemini** or **OpenAI** in the dashboard. Direct commands such as **Open Notepad** still use the local planner. For natural app tasks the dashboard previews the request, app name and allowed operations before sending anything to the chosen model. **Share once** permits planning only. Review the exact local action separately with **Allow once**. A model cannot select a process ID, execute a shell command, grant itself approval or change the target app.
+
+Try these commands in the same chat.
+
+| Command | Expected behavior |
+| --- | --- |
+| Open Notepad | Launches the app and remembers it after verification. |
+| Make tables of 1 to 10 in that open Notepad, and do not save | Calculates 100 products locally and previews the text for a blank tab. |
+| Open Notepad and draft a short thank-you note | Reviews the launch and the draft separately. Uses one cloud request. |
+| Which app did we open? | Shows the last verified launch in this chat. |
+| Minimize it | Targets the remembered process using Windows MCP. Requires the window state permission. |
+| Show context | Shows the remembered app and file choices. |
+| Forget context | Clears the remembered app, answer and file choices. Saved history remains. |
+
+The planner supports launching and adjusting windows for Notepad, Calculator, Chrome, Edge, Paint and Explorer. Focus, minimize, maximize and restore use Windows MCP and its existing permissions. Text insertion is a native Notepad operation. It checks the process, window, editor and blank state again after approval and reads back the result. It does not save, close, type into the foreground window or change the clipboard. If Windows cannot identify a unique editor, open a single blank tab and try again. After replacing a remembered window use **Forget context** and name the app again.
+
+The session stores the app name and local process reference in SQLite. Cloud planning does not attach window titles, screenshots, open documents or desktop contents. Task history can include drafts and the approved target. **Local · Ollama** keeps deterministic shortcuts available, including numeric multiplication tables and quoted text such as **Write "Hello" in Notepad**. Custom AI drafts require a configured cloud model. Use the interactive CLI for local action reviews.
+
 ### Questions and documents in Auto mode
 
 #### Phase 7 conversations
@@ -408,6 +453,10 @@ python -m pytest -ra
 The default suite includes unit tests, isolated filesystem tests, mocked LangGraph calls and WebSocket approval tests. Build the dashboard first to include the end-to-end approval test when browser tests are enabled. Optional integration tests use environment flags:
 
 ~~~powershell
+# Exercise both cloud SDKs with simulated HTTPS responses and a disposable Windows credential
+$env:AUTOPILOT_TEST_VAULT = "1"
+python -m pytest tests/test_ai.py tests/test_provider_state.py -v
+
 # Run the bundled MCP servers against temporary fixtures
 $env:AUTOPILOT_RUN_MCP_INTEGRATION = "1"
 $env:AUTOPILOT_RUN_BROWSER_INTEGRATION = "1"
