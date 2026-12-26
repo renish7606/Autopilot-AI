@@ -27,7 +27,15 @@ class FolderChoice:
     folder: str
 
 
-TaskRequest = str | WordDraft | FolderChoice
+@dataclass(frozen=True)
+class AppRequest:
+    goal: str
+    app: str
+    operation: str
+    previous: dict | None = None
+
+
+TaskRequest = str | WordDraft | FolderChoice | AppRequest
 
 
 _PREFIX = re.compile(
