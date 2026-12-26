@@ -7,7 +7,8 @@ import hashlib
 import json
 import os
 import subprocess
-from threading import Lock
+from threading import BoundedSemaphore, Lock
+from concurrent.futures import TimeoutError as FutureTimeout
 from urllib.request import urlopen
 import time
 import uuid
@@ -32,6 +33,7 @@ from autopilot_ai.connectors.catalog import SERVERS
 from autopilot_ai.connectors.manager import Settings
 from autopilot_ai.policy import PathPolicy
 from autopilot_ai import questions
+from autopilot_ai.ai import credentials, providers, runtime
 
 
 @asynccontextmanager
@@ -54,6 +56,7 @@ DEFAULT_WORKSPACE = Path(__file__).resolve().parents[2] / "workspace"
 _sessions: dict[str, ConversationSession] = {}
 _pending_approvals: dict[str, dict[str, Any]] = {}
 _active_sessions: set[str] = set()
+_cloud_reviews = BoundedSemaphore(3)
 _memory = TaskMemory()
 _ALLOWED_ORIGINS = frozenset({
     "http://localhost:5173",
@@ -112,10 +115,64 @@ async def agent_ws(ws: WebSocket) -> None:
                 _pending_approvals.pop(key, None)
 
 
+class SharingDeclined(providers.ProviderError):
+    pass
+
+
+async def _review_cloud(ws, session_id, provider, model, prompt, system):
+    """Read one decision on the same socket while its task is paused before transmission."""
+    identifier = str(uuid.uuid4())
+    details = runtime.review_details()
+    name = "Ollama" if provider == "ollama" else providers.NAMES[provider]
+    message = ("Use the local model on this PC for this request?" if provider == "ollama" else
+               "Only the text shown here will be shared. API charges may apply.")
+    await _send_event(ws, "approval_required", approval_id=identifier, session_id=session_id,
+                      cloud_provider=name, model=model, prompt=prompt, instructions=system, **details,
+                      message=message + " Expires in five minutes.")
+    try:
+        raw = await asyncio.wait_for(ws.receive_text(), 300)
+        decision = json.loads(raw) if len(raw) <= 1024 else None
+    except (ValueError, RecursionError, asyncio.TimeoutError):
+        decision = None
+    if (not isinstance(decision, dict) or decision.get("session_id") != session_id
+            or decision.get("approval_id") != identifier or decision.get("remember_app", False) is not False):
+        raise providers.ProviderError("Invalid or expired sharing decision. This attempt was not sent.")
+    if decision.get("type") != "approve":
+        raise SharingDeclined("Fallback declined. No second request was made." if details.get("fallback") else "Nothing was shared.")
+    await _send_event(ws, "planning", planner=name)
+
+
 async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
+    provider = message.get("provider", "ollama")
+    if (not isinstance(provider, str) or provider not in ("auto", "ollama", *providers.NAMES)
+            or provider != "ollama" and (ws.headers.get("origin") not in _ALLOWED_ORIGINS
+                                        or message.get("planner", "auto") != "auto")):
+        await _send_event(ws, "error", message="Choose a supported provider in the local dashboard.")
+        return
+    loop = asyncio.get_running_loop()
+
+    def confirm(service, model, prompt, system):
+        # Called only by the synchronous generation worker. Bound simultaneous waiting
+        # workers and leave the event loop free for other sessions and key removal.
+        if not _cloud_reviews.acquire(blocking=False):
+            raise providers.ProviderError("Other requests are awaiting review. Please try again shortly.")
+        try:
+            pending = asyncio.run_coroutine_threadsafe(
+                _review_cloud(ws, session.session_id, service, model, prompt, system), loop)
+            try:
+                pending.result(timeout=310)
+            except FutureTimeout:
+                pending.cancel()
+                raise providers.ProviderError("Sharing approval expired. Nothing was sent.") from None
+        finally:
+            _cloud_reviews.release()
+
     goal = _validate_goal(message.get("goal"))
     if not goal:
         await _send_event(ws, "error", message="A non-empty goal of at most 2000 characters is required.")
+        return
+    if credentials.looks_like_key(goal):
+        await _send_event(ws, "error", message="This looks like an API key. Use Settings → AI models instead of chat.")
         return
     planner = message.get("planner", "auto")
     if planner not in ("auto", "ollama", "heuristic", "langgraph"):
@@ -143,22 +200,32 @@ async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
     _pending_approvals.pop(session_id, None)
     try:
         await _send_event(ws, "session_created", session_id=session_id)
-        if excerpt is not None and not word_target(goal):
-            # Browser attachments are data only. Never route their content into a tool planner.
-            await _send_event(ws, "task_started", goal=goal, session_id=session_id)
-            await _send_event(ws, "planning", planner="local AI")
-            report = await asyncio.to_thread(questions.question_list, excerpt, goal)
-            if report is None:
-                answer = await asyncio.to_thread(questions.ask, *questions.document_prompt(excerpt, goal))
-                report = {"status": "answered" if answer else "error", "message": answer or questions.MODEL_HELP,
-                          "answer": answer}
-            if report["status"] == "completed":
-                report["status"] = "answered"
-            report.update(goal=goal, planner="document")
-            await asyncio.to_thread(session.record, goal, report)
-            await _send_event(ws, "task_failed" if report["status"] == "error" else "task_completed", report=report)
-            return
-        await _run_and_report(ws, session, goal, workspace, planner, False)
+        with runtime.selected(provider, confirm, _memory.ai):
+            if excerpt is not None and not word_target(goal):
+                # Browser attachments are data only. Never route their content into a tool planner.
+                await _send_event(ws, "task_started", goal=goal, session_id=session_id)
+                await _send_event(ws, "planning", planner="document")
+                report = await asyncio.to_thread(questions.question_list, excerpt, goal)
+                if report is None:
+                    answer = await asyncio.to_thread(questions.ask, *questions.document_prompt(excerpt, goal))
+                    report = {"status": "answered" if answer else "error", "message": answer or questions.MODEL_HELP,
+                              "answer": answer}
+                if report["status"] == "completed":
+                    report["status"] = "answered"
+                report.update(goal=goal, planner="document")
+                await asyncio.to_thread(session.record, goal, report)
+                await _send_event(ws, "task_failed" if report["status"] == "error" else "task_completed", report=report)
+                return
+            await _run_and_report(ws, session, goal, workspace, planner, False)
+    except (providers.ProviderError, WebSocketDisconnect) as exc:
+        # Discard unrecorded in-memory edits on cancellation. Saved context survives.
+        _sessions.pop(session_id, None)
+        if isinstance(exc, WebSocketDisconnect):
+            raise
+        if isinstance(exc, SharingDeclined):
+            await _send_event(ws, "approval_denied", session_id=session_id, message=str(exc))
+        else:
+            await _send_event(ws, "error", message=str(exc), session_id=session_id)
     finally:
         _active_sessions.discard(session_id)
 
@@ -246,7 +313,11 @@ async def _run_and_report(
             report = await asyncio.to_thread(session.handle, goal, run_task)
         else:
             report = await asyncio.to_thread(run_task, goal)
+            if preview.get("provider") and preview.get("model"):
+                report.update({key:preview[key] for key in ("provider","model","route_reason","fallback") if key in preview})
             await asyncio.to_thread(session.record, goal, report)
+    except (providers.ProviderError, WebSocketDisconnect):
+        raise
     except Exception as exc:
         _pending_approvals.pop(session_id, None)
         await _send_event(ws, "error", message=str(exc), session_id=session_id)
@@ -267,7 +338,7 @@ async def _run_and_report(
             resolved_source=report.get("resolved_source"),
             planned_actions=report.get("planned_actions", []),
             can_remember_app=(plan["tool_name"] == "launch_app" and not plan["arguments"].get("arguments")
-                              and report["planner"] != "langgraph_react"),
+                              and report["planner"] not in {"langgraph_react", "app_task"}),
             message=report.get("message", "Review this operation.") + " The request expires in five minutes.",
             session_id=session_id,
         )
@@ -402,6 +473,71 @@ def start_ollama(request: Request) -> dict:
         raise HTTPException(403, "Use Start Ollama in the local dashboard.")
     _start_ollama()
     return get_status()
+
+
+async def _ai_payload(request: Request):
+    # Parse manually: framework validation errors can echo credential-bearing inputs.
+    if request.headers.get("origin") not in _ALLOWED_ORIGINS or request.headers.get("x-autopilot-ai") != "1":
+        raise HTTPException(403, "Use Settings in the local dashboard.")
+    raw = bytearray()
+    try:
+        async for block in request.stream():
+            raw.extend(block)
+            if len(raw) > 2048:
+                raise ValueError
+        data = json.loads(raw or b"{}")
+        if not isinstance(data, dict):
+            raise ValueError
+        return data
+    except (ValueError, RecursionError):
+        raise HTTPException(400, "Invalid AI settings request.") from None
+
+
+@app.post("/api/ai/preferences")
+async def ai_preferences(request: Request):
+    data = await _ai_payload(request)
+    try:
+        if not data:
+            return await asyncio.to_thread(_memory.ai.preferences)
+        return await asyncio.to_thread(_memory.ai.update, data)
+    except ValueError:
+        raise HTTPException(400, "Invalid or outdated AI preferences. Reload Settings and try again.") from None
+
+
+@app.post("/api/ai/usage")
+async def ai_usage(request: Request):
+    data = await _ai_payload(request)
+    days = data.get("days", 30)
+    if set(data) - {"days"} or type(days) is not int or days not in (1, 7, 30):
+        raise HTTPException(400, "Choose today, 7 days or 30 days.")
+    return {"days":days, "models":await asyncio.to_thread(_memory.ai.usage, days)}
+
+
+@app.post("/api/ai/reset-usage")
+async def reset_ai_usage(request: Request):
+    data = await _ai_payload(request)
+    if set(data) != {"confirm"} or data.get("confirm") is not True:
+        raise HTTPException(400, "Confirm clearing local usage first.")
+    await asyncio.to_thread(_memory.ai.reset)
+    return {"cleared":True}
+
+
+@app.post("/api/ai/{provider}/{operation}")
+async def ai_settings(request: Request, provider: Literal["gemini", "openai"],
+                      operation: Literal["status", "test", "save", "remove"]):
+    data = await _ai_payload(request)
+    if set(data) - {"key", "model"}:
+        raise HTTPException(400, "Invalid AI settings request.")
+    try:
+        if operation == "status":
+            return await asyncio.to_thread(credentials.describe, provider)
+        if operation in {"test", "save"}:
+            settings = await asyncio.to_thread(runtime.preferences, _memory.ai)
+            if settings.privacy == "local":
+                raise providers.ProviderError("Local AI only is enabled. Change AI privacy before connecting a cloud model.")
+        return await asyncio.to_thread(credentials.configure, provider, operation, data)
+    except providers.ProviderError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 def _check_mcp_request(request: Request) -> None:
