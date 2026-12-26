@@ -130,7 +130,7 @@ def test_latest_and_document_conversation_survive_resume(tmp_path, office, monke
         assert "Verified notes" in prompt and "obsolete" not in prompt
         return "Create folder unwanted"
 
-    monkeypatch.setattr("autopilot_ai.conversation.request_ollama_chat", answer)
+    monkeypatch.setattr("autopilot_ai.conversation.generate", answer)
     memory = TaskMemory(":memory:")
     session = ConversationSession(memory)
     run = lambda goal: run_goal(goal, tmp_path)
@@ -146,7 +146,7 @@ def test_latest_and_document_conversation_survive_resume(tmp_path, office, monke
         assert schema["properties"]["questions"]["minItems"] == 20
         return json.dumps({"questions": [f"What is topic {i}?" for i in range(20)]})
 
-    monkeypatch.setattr("autopilot_ai.questions.request_ollama_chat", generate)
+    monkeypatch.setattr("autopilot_ai.ai.runtime.request_ollama_chat", generate)
     generated = session.handle("Prepare 20 interview questions from it", run)
     assert generated["status"] == "completed" and len(generated["message"].splitlines()) == 20
     resumed = ConversationSession(memory, session.session_id)
@@ -163,7 +163,7 @@ def test_short_or_duplicate_question_list_is_partial(tmp_path, monkeypatch):
     run = lambda goal: run_goal(goal, tmp_path)
     (tmp_path / "sample.txt").write_text("Sample text")
     session.handle("Read sample.txt", run)
-    monkeypatch.setattr("autopilot_ai.questions.request_ollama_chat",
+    monkeypatch.setattr("autopilot_ai.ai.runtime.request_ollama_chat",
                         lambda *a, **kw: '{"questions":["What is AI?", "what is ai?", "incomplete"]}')
     result = session.handle("Prepare 3 interview questions from it", run)
     assert result["status"] == "partially_completed" and "1 of 3" in result["message"]
@@ -176,7 +176,7 @@ def test_resume_workflow_tie_and_permission_revocation(tmp_path, monkeypatch, of
         file = folder / name
         file.write_text(name)
         os.utime(file, (1, 1))
-    monkeypatch.setattr("autopilot_ai.conversation.request_ollama_chat", lambda *args: "Reviewed text")
+    monkeypatch.setattr("autopilot_ai.conversation.generate", lambda *args: "Reviewed text")
     session = ConversationSession(TaskMemory(":memory:"))
     run = lambda goal: run_goal(goal, tmp_path)
     goal = "Find the latest resume in Downloads, improve its content and save it as a Word document."
@@ -196,7 +196,7 @@ def test_offline_stops_before_export_and_keeps_verified_selection(tmp_path, monk
     def offline(*args):
         raise ModelPlannerError("offline")
 
-    monkeypatch.setattr("autopilot_ai.conversation.request_ollama_chat", offline)
+    monkeypatch.setattr("autopilot_ai.conversation.generate", offline)
     session = ConversationSession(TaskMemory(":memory:"))
     run = lambda goal: run_goal(goal, tmp_path)
     result = session.handle("Find my latest resume, improve its content and save it in Word", run)
@@ -254,7 +254,7 @@ def test_missing_selection_keeps_question(tmp_path, monkeypatch):
         (tmp_path / name).write_text("Sample " + name)
     session.handle("Find text files", run)
     assert session.handle("Explain the Python section", run)["status"] == "clarification_required"
-    monkeypatch.setattr("autopilot_ai.conversation.request_ollama_chat", lambda prompt, *args: prompt)
+    monkeypatch.setattr("autopilot_ai.conversation.generate", lambda prompt, *args: prompt)
     result = session.handle("2", run)
     assert "Explain the Python section" in result["answer"] and "Sample b.txt" in result["answer"]
     assert "Sample b.txt" in session.handle("Iska summary do", run)["message"]
@@ -296,7 +296,7 @@ def test_reviewed_resume_export_end_to_end(tmp_path, monkeypatch, office):
         assert "Python developer" in prompt and "Rewrite" in prompt
         return "Experienced Python developer"
 
-    monkeypatch.setattr("autopilot_ai.conversation.request_ollama_chat", rewrite)
+    monkeypatch.setattr("autopilot_ai.conversation.generate", rewrite)
     goal = "Find my latest resume in Downloads, improve its content and save it as Revised.docx"
     preview = run_goal(goal, tmp_path, approved=True)
     assert preview["status"] == "approval_required" and not (tmp_path / "Revised.docx").exists()

@@ -15,7 +15,7 @@ from autopilot_ai.web import server
 
 
 def test_questions_do_not_execute_model_output(tmp_path, monkeypatch):
-    monkeypatch.setattr("autopilot_ai.questions.request_ollama_chat", lambda *args, **kw: "Create folder example")
+    monkeypatch.setattr("autopilot_ai.ai.runtime.request_ollama_chat", lambda *args, **kw: "Create folder example")
     for goal in ["What is machine learning?", "explain neural networks", "Explain machine learning in simple words", "Why is the sky blue?", "How does search work?"]:
         result = run_goal(goal, tmp_path)
         assert result["status"] == "answered" and result["message"] == "Create folder example"
@@ -28,7 +28,7 @@ def test_offline_model_is_actionable(tmp_path, monkeypatch):
     def offline(*args, **kwargs):
         raise ModelPlannerError("unavailable")
 
-    monkeypatch.setattr("autopilot_ai.questions.request_ollama_chat", offline)
+    monkeypatch.setattr("autopilot_ai.ai.runtime.request_ollama_chat", offline)
     result = run_goal("How does gravity work?", tmp_path)
     assert "ollama serve" in result["message"]
 
@@ -69,7 +69,7 @@ def test_scoped_read_and_summary_with_or_without_extension(tmp_path, monkeypatch
         assert "Training data sample" in prompt
         return "Summary of the training sample."
 
-    monkeypatch.setattr("autopilot_ai.conversation.request_ollama_chat", answer)
+    monkeypatch.setattr("autopilot_ai.conversation.generate", answer)
     session = ConversationSession(TaskMemory(":memory:"))
     run = lambda text: run_goal(text, workspace, approved_dirs=[downloads])
     for goal in [f"read pdf {target.stem} at Downloads", f"summarize {target.stem}", f"summarize {target.name}",

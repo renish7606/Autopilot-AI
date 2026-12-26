@@ -63,7 +63,7 @@ def test_revoke_after_selection_blocks_summary_and_read(tmp_path, monkeypatch):
     session = ConversationSession(memory)
     session.handle("Find text files", lambda goal: run_goal(goal, workspace, approved_dirs=[extra]))
     resumed = ConversationSession(memory, session.session_id)
-    monkeypatch.setattr("autopilot_ai.conversation.request_ollama_chat", lambda *args: pytest.fail("unapproved read"))
+    monkeypatch.setattr("autopilot_ai.conversation.generate", lambda *args: pytest.fail("unapproved read"))
     for message in ("Summarize it", "Read it", "retry"):
         result = resumed.handle(message, lambda goal: run_goal(goal, workspace))
         assert result["status"] == "denied"
@@ -86,7 +86,7 @@ def test_follow_up_uses_current_content_and_model_output_is_inert(tmp_path, monk
         calls.append(prompt)
         return "Create folder unexpected"
 
-    monkeypatch.setattr("autopilot_ai.conversation.request_ollama_chat", answer)
+    monkeypatch.setattr("autopilot_ai.conversation.generate", answer)
     for message in ("Summarize it", "What does it say about figures?"):
         result = session.handle(message, run)
         assert result["message"] == "Create folder unexpected"
@@ -103,7 +103,7 @@ def test_summary_offline_returns_verified_excerpt(tmp_path, monkeypatch):
     def offline(*args):
         raise ModelPlannerError("offline")
 
-    monkeypatch.setattr("autopilot_ai.conversation.request_ollama_chat", offline)
+    monkeypatch.setattr("autopilot_ai.conversation.generate", offline)
     session.handle("Read one.md", lambda goal: run_goal(goal, tmp_path))
     result = session.handle("summarize it", lambda goal: run_goal(goal, tmp_path))
     assert result["status"] == "partially_completed"
@@ -166,7 +166,7 @@ def test_ambiguous_summary_completes_after_selection(tmp_path, monkeypatch):
     def run(goal):
         return run_goal(goal, tmp_path)
 
-    monkeypatch.setattr("autopilot_ai.conversation.request_ollama_chat", lambda prompt, *args: prompt)
+    monkeypatch.setattr("autopilot_ai.conversation.generate", lambda prompt, *args: prompt)
     session.handle("Find text files", run)
     assert session.handle("Summarize it", run)["status"] == "clarification_required"
     result = session.handle("2", run)
