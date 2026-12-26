@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from .agent import execute_steps, file_version
+from . import app_windows
 from .approved_apps import ApprovedAppError, approve_app
 from .contracts import PlanStep
 from .policy import PathPolicy
@@ -26,9 +27,11 @@ def resume_preview(preview: dict[str, Any], workspace: Path, approved_dirs: list
     step = PlanStep.model_validate(preview["plan"])
     planner = preview["planner"]
     if remember_app and (step.tool_name != "launch_app" or step.arguments.get("arguments")
-                         or planner == "langgraph_react"):
+                         or planner in {"langgraph_react", "app_task"}):
         return {"goal": goal, "status": "denied",
                 "message": "Only a direct application launch without arguments can be remembered."}
+    if planner == "app_task" and step.tool_name == "notepad_insert":
+        return app_windows.resume(preview, step)
     if "file_version" in preview:
         arguments = step.arguments
         if step.tool_name == "copy_file":
@@ -43,6 +46,8 @@ def resume_preview(preview: dict[str, Any], workspace: Path, approved_dirs: list
                            approved=True, inspection_only=planner == "langgraph_react")
     if result["status"] != "completed":
         return result
+    if planner == "app_task" and step.tool_name == "launch_app" and "notepad_draft" in preview:
+        return app_windows.after_launch(result, preview["notepad_draft"])
     if remember_app:
         try:
             approve_app(step.arguments["app_name"])

@@ -4,7 +4,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from . import market
+from . import app_windows, market
+from .ai import tasks
 from .connectors.catalog import CLOUD, TOOLS, cloud_intent
 from .memory import TaskMemory
 from .intent import FolderChoice, TaskRequest, WordDraft, answer_followup, discover, document_followup, word_target
@@ -39,6 +40,7 @@ class ConversationSession:
         self._answer = context.get("answer", "")
         self._general_answer = context.get("general_answer") is True
         self._market = context.get("market_context")
+        self._app = app_windows.restore_reference(context.get("app"))
         if not isinstance(self._answer, str) or len(self._answer) > 12000:
             self._answer = ""
         self._export = ""
@@ -67,6 +69,8 @@ class ConversationSession:
 
     def _checkpoint(self) -> dict[str, Any]:
         data: dict[str, Any] = {}
+        if self._app:
+            data["app"] = self._app
         if self._market:
             data["market_context"] = self._market
         if self.state.candidates and self._pending_kind not in {"folder_scope", "window"}:
@@ -86,7 +90,8 @@ class ConversationSession:
         """Record a completed turn without interpreting a permission decision as new input."""
         report["session_id"] = self.session_id
         label(report)
-        if report.get("status") in {"completed", "partially_completed", "approval_required"}:
+        if (report.get("status") in {"completed", "partially_completed", "approval_required"}
+                or report.get("planner") == "app_task" and report.get("steps")):
             self._learn_result(report)
         if report.get("planner") == "document" and report.get("status") in {"answered", "error", "partially_completed"}:
             self._clear()
@@ -136,6 +141,9 @@ class ConversationSession:
             if result.get("status") != "success" or item.get("verification", {}).get("passed") is not True:
                 continue
             output = result.get("output", {})
+            if name == "launch_app":
+                self._app = app_windows.launched(output)
+                continue
             if name in ("read_file_contents", "open_pdf", "mcp_office_read", "mcp_word_write", "mcp_excel_write", "mcp_powerpoint_write"):
                 path = output.get("path")
                 if _valid_path(path):
@@ -177,12 +185,18 @@ class ConversationSession:
             return run_task(message)
         if normalized in {"forget context", "clear context"}:
             self._clear()
-            return {"status": "answered", "goal": message, "message": "File context cleared. Task history is unchanged."}
+            self._app = None
+            return {"status": "answered", "goal": message, "message": "File context cleared. App and answer context cleared. Task history is unchanged."}
+        if re.fullmatch(r"(?:what|which) (?:app|application) did (?:we|you|i) (?:just )?(?:open|launch)", normalized):
+            name = self._app["name"] if self._app else None
+            return {"status":"answered", "goal":message, "message":
+                    f"The last app I opened in this chat was {name}." if name else "I have no remembered app in this chat."}
         if normalized == "show context":
             selected = self._selected_path or "None"
+            app = self._app["name"] if self._app else "None"
             choices = "\n".join(f"{i}. {path}" for i, path in enumerate(self.state.candidates, 1))
             return {"status": "answered", "goal": message,
-                    "message": f"Selected file: {selected}. Saved choices: {len(self.state.candidates)}.\n{choices}".strip(),
+                    "message": f"Last app: {app}. Selected file: {selected}. Saved choices: {len(self.state.candidates)}.\n{choices}".strip(),
                     "candidates": list(self.state.candidates)}
         if self._pending_kind == "window":
             if self.state.is_candidate_reply(text):
@@ -279,8 +293,9 @@ class ConversationSession:
             return {"status": "candidate_selected", "goal": message, "selected_path": selected,
                     "message": f"Selected {selected}. No file was opened or changed."}
 
+        application = tasks.recognize(message, self._app)
         self._clear()
-        return self._new_task(message, run_task)
+        return self._new_task(message, run_task, application)
 
     def _act(self, message: str, action: str, path: str, run_task: TaskRunner) -> dict[str, Any]:
         if not _valid_path(path):

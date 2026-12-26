@@ -588,6 +588,7 @@ def test_interactive_cli_loops_through_invalid_and_valid_candidate_replies(
         return report
 
     user_inputs = iter(("Find report.pdf", "the third one", "the second one", "exit"))
+    monkeypatch.setattr(cli, "TaskMemory", lambda: TaskMemory(":memory:"))
     monkeypatch.setattr("sys.argv", ["autopilot_ai.cli", "--interactive", "--planner", "heuristic"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(user_inputs))
     monkeypatch.setattr(cli, "load_approved_dirs", lambda: [])

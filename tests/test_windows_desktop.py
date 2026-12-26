@@ -35,7 +35,7 @@ def test_private_windows_desktop(tmp_path):
             if win32event.WaitForSingleObject(process, 75000) != 0:
                 win32process.TerminateProcess(process, 1)
                 pytest.fail("Private desktop test timed out")
-            assert win32process.GetExitCodeProcess(process) == 0, (tmp_path / "error").read_text()
+            assert win32process.GetExitCodeProcess(process) == 0, (tmp_path / "error").read_text(encoding="utf-8")
         finally:
             process.Close()
     finally:
@@ -69,7 +69,13 @@ def exercise(desktop, root):
                                        0, 0, 400, 300, 0, 0, cls.hInstance, None)
         checkbox = win32gui.CreateWindow("Button", "Wrap text", con.WS_CHILD | con.WS_VISIBLE | con.BS_AUTOCHECKBOX,
                                          12, 12, 140, 28, handle, 100, cls.hInstance, None)
-        handles.extend([handle, checkbox])
+        editor = win32gui.CreateWindow("Edit", "", con.WS_CHILD | con.WS_VISIBLE | con.ES_MULTILINE | con.ES_AUTOVSCROLL,
+                                       12, 60, 310, 140, handle, 101, cls.hInstance, None)
+        import ctypes
+        library = ctypes.WinDLL("Msftedit.dll")
+        rich = win32gui.CreateWindow("RICHEDIT50W", "", con.WS_CHILD | con.ES_MULTILINE | con.ES_AUTOVSCROLL,
+                                     12, 60, 310, 140, handle, 102, cls.hInstance, None)
+        handles.extend([handle, checkbox, editor, rich])
         ready.set()
         win32gui.PumpMessages()
 
@@ -78,6 +84,34 @@ def exercise(desktop, root):
     assert ready.wait(5)
     manager = runtime.manager = runtime.Manager(root / "config")
     try:
+        # A real, isolated Windows edit control. Substitute only the Notepad identity.
+        from unittest.mock import patch
+        from autopilot_ai import app_windows
+        from autopilot_ai.ai.tasks import multiplication
+        assert app_windows._edit_control(handles[0], os.getpid()) == handles[2]
+        content = "नमस्ते\n" + multiplication("tables 1 to 10")
+        target = {"title":desktop, "pid":os.getpid(), "handle":handles[0], "editor":handles[2],
+                  "created":app_windows._identity(os.getpid())[1]}
+        with patch.object(app_windows, "_target", return_value=target):
+            proposal = app_windows.preview("tables", [str(root.resolve())], content)
+            assert app_windows._send(handles[2], con.WM_GETTEXTLENGTH) == 0
+            applied = resume_preview(proposal, root, [])
+            if applied["status"] != "completed":
+                actual = win32gui.GetWindowText(handles[2])
+                raise AssertionError((applied["message"], len(actual), actual[:40], actual[-35:]))
+            length = win32gui.SendMessage(handles[2], con.WM_GETTEXTLENGTH, 0, 0)
+            buffer = win32gui.PyMakeBuffer((length + 1) * 2)
+            copied = win32gui.SendMessage(handles[2], con.WM_GETTEXT, length + 1, buffer)
+            assert bytes(buffer)[:copied * 2].decode("utf-16-le").replace("\r\n", "\n") == content
+            assert win32gui.SendMessage(handles[2], con.EM_CANUNDO, 0, 0)
+        win32gui.ShowWindow(handles[2], con.SW_HIDE)
+        win32gui.ShowWindow(handles[3], con.SW_SHOW)
+        assert app_windows._edit_control(handles[0], os.getpid()) == handles[3]
+        with patch.object(app_windows, "_target", return_value={**target, "editor":handles[3]}):
+            proposal = app_windows.preview("tables", [str(root.resolve())], content)
+            applied = resume_preview(proposal, root, [])
+            assert applied["status"] == "completed", applied["message"]
+            assert win32gui.SendMessage(handles[3], con.EM_CANUNDO, 0, 0)
         tools = [name for name, spec in TOOLS.items() if spec.server == "windows"]
         manager.configure("windows", runtime.Settings(enabled=True, allowed_tools=tools), PathPolicy(root))
         # Ensure the MCP process also inherited the isolated desktop before listing anything.
@@ -116,5 +150,5 @@ if __name__ == "__main__":
     try:
         exercise(sys.argv[1], folder)
     except Exception:
-        (folder / "error").write_text(traceback.format_exc())
+        (folder / "error").write_text(traceback.format_exc(), encoding="utf-8")
         raise

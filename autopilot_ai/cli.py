@@ -389,6 +389,11 @@ def format_report(report: dict) -> str:
     status = report.get("status")
     if status == "approval_required":
         plan = report.get("plan", {})
+        if plan.get("tool_name") == "notepad_insert":
+            args = plan["arguments"]
+            lines.append(f"Notepad · {args['title']} · PID {args['pid']}\n{args['content']}")
+            lines.append("Approve only in the interactive session. This leaves the text unsaved.")
+            return "\n".join(lines)
         if plan.get("tool_name") == "write_file":
             arguments = plan.get("arguments", {})
             lines.append(f"Target file: {arguments.get('path', '(not available)')}")
@@ -403,7 +408,7 @@ def format_report(report: dict) -> str:
         lines.append("Review " + json.dumps(plan.get("arguments", {}), ensure_ascii=True))
         if report.get("planner") == "document":
             lines.append("Use --interactive to review and confirm this exact Word draft.")
-        elif report.get("planner") == "langgraph_react":
+        elif report.get("planner") in {"langgraph_react", "app_task"}:
             lines.append("Use --interactive to confirm model-selected actions.")
         else:
             lines.append("Next: review the planned change, then rerun the same task with --approve.")

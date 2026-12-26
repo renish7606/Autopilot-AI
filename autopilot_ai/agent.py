@@ -14,7 +14,9 @@ from .connectors.verification import verify_mcp
 from .connectors.windows import WindowChoices
 from .scopes import AmbiguousReadFile, AmbiguousSearchScope, _resolve_read_scope, _resolve_search_scope
 from .routing import route_request
-from .intent import FolderChoice, TaskRequest, WordDraft, discover, informal_command
+from .intent import AppRequest, FolderChoice, TaskRequest, WordDraft, discover, informal_command
+from .ai import tasks
+from . import app_windows
 from . import market, questions
 from .session_state import candidate_index
 from .planner import ClarificationRequired, ModelPlannerError, PlanningError, plan_goal_steps, plan_with_ollama, plan_with_ollama_steps
@@ -53,6 +55,10 @@ def run_goal(
         from .workflows import preview_word
         return preview_word(request, policy, registry)
     auto = planner == "auto" and not desktop_delay_seconds
+    if auto:
+        application = request if isinstance(request, AppRequest) else tasks.recognize(goal)
+        if application:
+            return _application_task(application, policy, registry)
     if (auto or isinstance(request, FolderChoice)) and (discovery := discover(goal)):
         from .workflows import run_discovery
         if isinstance(request, FolderChoice):
@@ -63,6 +69,45 @@ def run_goal(
     if normalized != goal:
         result["goal"] = goal
     return result
+
+
+def _application_task(request, policy, registry):
+    goal = request.goal
+    proposal = tasks.plan(request)
+    if not proposal:
+        if not request.app:
+            question = "Which application do you mean? Open it in this chat or mention it by name."
+        elif request.operation == "unsupported":
+            question = "I can open an app, adjust a window or insert text into a blank Notepad tab. I can't save or close it in this workflow."
+        elif request.app != "notepad":
+            question = "I couldn't confirm the action. Try asking to open, focus, minimize, maximize or restore the app."
+        else:
+            question = ("I couldn't confirm a Notepad action. Try “Make tables from 1 to 10 in Notepad”. "
+                        "For a custom draft, use a connected Gemini or OpenAI model.")
+        return {"goal": goal, "status": "clarification_required", "question": question}
+    action, content = proposal
+
+    def launch():
+        step = tool_step("launch_app", {"app_name": request.app, "arguments": []}, f"Open {request.app}.")
+        # Inferred launches always need a fresh decision, even for previously approved apps.
+        return execute_steps(goal, policy, registry, [step], "app_task", inspection_only=True)
+
+    if action == "launch":
+        return launch()
+    if request.operation == "launch_write":
+        return app_windows.after_launch(launch(), content)
+    if action in {"draft", "tables"}:
+        return app_windows.preview(goal, [str(root) for root in policy.approved_roots], content, request.previous,
+                                   offer_launch=launch if request.previous is None else None)
+    arguments = {"title": request.app, "action": action}
+    if request.previous:
+        try:
+            window = app_windows.remembered_window(request.previous)
+        except app_windows.WINDOW_ERRORS as exc:
+            return {"goal": goal, "status": "clarification_required", "question": str(exc)}
+        arguments.update({key: window[key] for key in ("title", "pid", "handle")})
+    step = tool_step("mcp_windows_state", arguments, f"{action.capitalize()} {request.app}.")
+    return execute_steps(goal, policy, registry, [step], "app_task")
 
 
 def _dispatch(goal, workspace, policy, registry, planner, approved, desktop_delay_seconds):
@@ -403,6 +448,9 @@ def execute_steps(
             time.sleep(desktop_delay_seconds)
         attempt_history = []
         for attempt in range(1, MAX_ATTEMPTS + 1):
+            before = None
+            if step.tool_name == "launch_app" and step.arguments["app_name"].casefold() in {"notepad", "notepad.exe"}:
+                before = app_windows.notepad_snapshot()
             if step.tool_name in MCP_TOOLS:
                 result = registry.execute(step.tool_name, step.arguments, approved_mcp=approved)
             elif step.tool_name == "run_command" and step.requires_approval:
@@ -442,6 +490,8 @@ def execute_steps(
                 verification = verify_command_execution(result)
             elif step.tool_name == "launch_app":
                 verification = verify_app_launch(result)
+                if verification.passed and before is not None:
+                    app_windows.bind_launch(result.output, before)
             elif step.tool_name == "read_file_contents":
                 verification = verify_file_contents(result, target, step.arguments["max_characters"], step.arguments["page_number"])
             elif step.tool_name == "open_pdf":
