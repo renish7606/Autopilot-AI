@@ -11,7 +11,8 @@ export default function StepCard({ event, open }: StepCardProps) {
   const doc = documentFrom(event);
   const verified = event.verification?.passed === true;
   const failed = event.verification?.passed === false || event.tool_result?.status === "error" || event.tool_result?.status === "denied";
-  const statusLabel = verified ? "Verified" : failed ? "Failed" : "Unverified";
+  const statusLabel = verified ? (event.plan?.tool_name==="search_web" ? "Search complete" : "Verified")
+    : failed ? "Failed" : "Unverified";
   const output = event.tool_result?.output;
   const data = verified && output && typeof output === "object" ? output : {};
   const choices: string[] = "matches" in data && Array.isArray(data.matches)
@@ -65,7 +66,7 @@ export default function StepCard({ event, open }: StepCardProps) {
       {event.plan?.tool_name === "search_web" && "results" in data && Array.isArray(data.results) &&
         <div className="mcp-result">{data.results.length ? data.results.map(row =>
           <div key={row.url} className="mb-3">
-            <a href={row.url} target="_blank" rel="noopener noreferrer" className="text-blue-300 underline">{row.title}</a>
+            <a href={row.url} target="_blank" rel="noopener noreferrer" className="text-blue-300 underline">{row.rank}. {row.title}</a>
             <p>{row.snippet}</p>
           </div>) : "No web results found."}</div>}
       {event.plan?.tool_name === "open_webpage" && "url" in data && "text" in data &&

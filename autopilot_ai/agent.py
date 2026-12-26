@@ -15,7 +15,7 @@ from .connectors.windows import WindowChoices
 from .scopes import AmbiguousReadFile, AmbiguousSearchScope, _resolve_read_scope, _resolve_search_scope
 from .routing import route_request
 from .intent import FolderChoice, TaskRequest, WordDraft, discover, informal_command
-from . import questions
+from . import market, questions
 from .session_state import candidate_index
 from .planner import ClarificationRequired, ModelPlannerError, PlanningError, plan_goal_steps, plan_with_ollama, plan_with_ollama_steps
 from .policy import PathPolicy, PolicyError, command_risk
@@ -84,6 +84,12 @@ def _dispatch(goal, workspace, policy, registry, planner, approved, desktop_dela
         return execute_steps(goal, policy, registry, [step], "heuristic", approved=approved,
                              desktop_delay_seconds=desktop_delay_seconds)
     if not desktop_delay_seconds:
+        def search_price(query):
+            step = tool_step("search_web", {"query": query, "max_results": 5})
+            return execute_steps(goal, policy, registry, [step], "heuristic")
+
+        if quote := market.quote(goal, search_price):
+            return quote
         try:
             pdf = questions.pdf_question(goal)
             document = (pdf, True) if pdf else questions.named_document(goal, policy)

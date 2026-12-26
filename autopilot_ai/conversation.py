@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from . import market
 from .connectors.catalog import CLOUD, TOOLS, cloud_intent
 from .memory import TaskMemory
 from .intent import FolderChoice, TaskRequest, WordDraft, answer_followup, discover, document_followup, word_target
@@ -37,6 +38,7 @@ class ConversationSession:
         context = self.memory.get_context(self.session_id)
         self._answer = context.get("answer", "")
         self._general_answer = context.get("general_answer") is True
+        self._market = context.get("market_context")
         if not isinstance(self._answer, str) or len(self._answer) > 12000:
             self._answer = ""
         self._export = ""
@@ -59,11 +61,14 @@ class ConversationSession:
     def _clear(self) -> None:
         self.state.clear()
         self._general_answer = False
+        self._market = None
         self._answer = self._export = ""
         self._pending_kind = self._pending_goal = self._selected_path = self._retry_read = None
 
     def _checkpoint(self) -> dict[str, Any]:
         data: dict[str, Any] = {}
+        if self._market:
+            data["market_context"] = self._market
         if self.state.candidates and self._pending_kind not in {"folder_scope", "window"}:
             data.update(files=self.state.candidates[:500], selected=self._selected_path, pending=self._pending_kind)
         if self._retry_read:
@@ -91,6 +96,7 @@ class ConversationSession:
         if isinstance(answer, str) and 0 < len(answer) <= 12000:
             self._answer = answer
             self._general_answer = report.get("planner") == "chat" and report.get("general_answer", True)
+        self._market = report.get("market_context")
         self._record_turn(message, report)
         return report
 
@@ -159,6 +165,13 @@ class ConversationSession:
     def _handle(self, message: str, run_task: TaskRunner) -> dict[str, Any]:
         text = message.strip().rstrip(".!?").strip()
         normalized = text.casefold()
+        if currency := market.currency_reply(text):
+            resolved = market.resume(self._market, currency[1])
+            if not resolved:
+                return {"status": "clarification_required", "goal": message,
+                        "question": "Which price or amount do you mean? Include the item and currency."}
+            self._clear()
+            return {**run_task(resolved), "goal": message}
         if cloud_intent(message):
             self._clear()
             return run_task(message)
@@ -189,7 +202,7 @@ class ConversationSession:
                 return {"status": "clarification_required", "goal": message,
                         "question": "Which answer should I save? Ask me to summarize a document or generate questions first."}
             return run_task(WordDraft(message, filename, self._answer))
-        if self._answer and (answer_followup(text) or (
+        if self._answer and not market.is_quote_request(text) and (answer_followup(text) or (
                 not self.state.candidates and normalized in {"explain it", "summarize it", "summarise it"})):
             with general_information(self._general_answer, previous=True):
                 answer = ask(f"Previous answer:\n{self._answer[:6000]}\nFollow-up:\n{message[:500]}",
