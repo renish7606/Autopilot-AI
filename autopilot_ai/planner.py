@@ -493,6 +493,14 @@ def plan_goal_steps(goal: str) -> list[PlanStep]:
 
 
 def _request_ollama_plan(goal: str, schema: dict, system: str, timeout_seconds: float) -> str:
+    # Dashboard tool plans stay on loopback even if the CLI uses a remote Ollama host.
+    from .ai import runtime
+
+    state = runtime.dashboard_state()
+    if state is not None:
+        model = os.environ.get("AUTOPILOT_MODEL", "qwen2.5:0.5b")
+        with state.measure("ollama", model, runtime.preferences(state)):
+            return request_ollama_chat(goal, system, timeout_seconds, schema=schema, local_only=True)
     return request_ollama_chat(goal, system, timeout_seconds, schema=schema)
 
 
@@ -525,6 +533,9 @@ def request_ollama_chat(goal: str, system: str, timeout_seconds: float, *, schem
                                   trust_env=False, follow_redirects=False)
             response.raise_for_status()
             response_data = response.json()
+            if isinstance(response_data, dict):
+                from .ai.state import tokens
+                tokens(response_data.get("prompt_eval_count"), response_data.get("eval_count"))
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             raise ModelPlannerError("The local model could not answer.") from None
     else:
