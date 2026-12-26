@@ -9,10 +9,26 @@ interface ApprovalCardProps {
 
 export default function ApprovalCard({ event, onApprove, onDeny }: ApprovalCardProps) {
   const plan = event.plan;
+  const local = event.cloud_provider==="Ollama";
+  if (typeof event.cloud_provider === "string") return (
+    <article role="region" aria-label={event.fallback?"Review fallback":"Review cloud request"} className="approval">
+      {typeof event.fallback==="string" && event.fallback && <p className="fallback-reason">{event.fallback} The first request may still count toward usage.</p>}
+      <h3>{local ? "Try local Ollama instead?" : <>Share this text with {event.cloud_provider}?</>}</h3>
+      {typeof event.route_reason==="string" && <small>{event.route_reason}</small>}
+      <p>{String(event.model)} · {event.message}</p>
+      <pre className="my-3 max-h-56 overflow-auto whitespace-pre-wrap break-all text-xs">{String(event.prompt)}</pre>
+      <details><summary>Instructions sent with this request</summary><p className="text-xs">{String(event.instructions)}</p></details>
+      <div className="row mt-3">
+        <button type="button" className="primary" onClick={()=>onApprove(false)}>{local?"Use Ollama once":"Share once"}</button>
+        <button type="button" className="secondary" onClick={onDeny}>Deny</button>
+      </div>
+    </article>
+  );
   const actions = Array.isArray(event.planned_actions) ? event.planned_actions : [];
   const args = plan?.arguments;
   const office = !actions.length && /^mcp_(word|excel|powerpoint)_write$/.test(plan?.tool_name ?? "");
-  const preview = office && args
+  const notepad = plan?.tool_name === "notepad_insert";
+  const preview = notepad && args ? String(args.content) : office && args
     ? [args.cell ? "Cell " + args.cell : args.source ? "Append to a copy" : "New file", args.content].join("\n\n")
     : JSON.stringify(actions.length ? actions : args, null, 2);
   return (
@@ -23,7 +39,8 @@ export default function ApprovalCard({ event, onApprove, onDeny }: ApprovalCardP
           <h3 className="text-sm font-medium text-zinc-100">Approval required</h3>
           <p className="mt-2 text-sm text-zinc-300">{plan?.description ?? (actions.length ? `${actions.length} planned action(s) will modify data.` : "This operation will change data.")}</p>
           {plan?.risk_level && <p className="mt-2 text-xs text-amber-500">Risk: {plan.risk_level}</p>}
-          {event.workspace && <p className="mt-2 break-all text-xs text-zinc-300">Workspace · {event.workspace}</p>}
+          {notepad && args && <p className="mt-2 break-all text-xs text-zinc-300">Notepad · {String(args.title)} · PID {String(args.pid)}</p>}
+          {!notepad && event.workspace && <p className="mt-2 break-all text-xs text-zinc-300">Workspace · {event.workspace}</p>}
           {event.resolved_source && <p className="mt-2 break-all text-xs text-zinc-300">Source · {event.resolved_source}</p>}
           {event.resolved_path && <p className="mt-2 break-all text-xs text-zinc-300">Target · {event.resolved_path}</p>}
           <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-950 p-3 text-xs text-zinc-200">{preview}</pre>

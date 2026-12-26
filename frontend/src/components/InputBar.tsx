@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { PlannerMode, RunOptions } from "../lib/types";
 import type { DocumentControls } from "../lib/documents";
 import Modal from "./Modal";
+import { autoProvider, ProviderOptions, useModels } from "./AiModels";
 
 export interface ComposerOptions {
   documents: DocumentControls;
@@ -32,7 +33,15 @@ const actions = [
 
 export default function InputBar({ welcome, isRunning, isConnected, approval, loading, onSubmit, documents, launcher, closeLauncher }: InputBarProps) {
   const [goal, setGoal] = useState("");
-  const [planner, setPlanner] = useState<PlannerMode>("auto");
+  const {profiles,current,localModel,policy} = useModels();
+  type Mode = PlannerMode | "gemini" | "openai" | "local";
+  const [mode,setMode] = useState<Mode | null>(null);
+  const selected = mode === "gemini" || mode === "openai" ? profiles[mode]?.configured ? mode : null : mode;
+  const locked = policy?.privacy==="local";
+  const active = locked ? "local" : selected ?? (current==="ollama" ? "local" : current);
+  const provider = active==="gemini" || active==="openai" || active==="auto" ? active : "ollama";
+  const planner = active==="gemini" || active==="openai" || active==="local" ? "auto" : active;
+  useEffect(()=>setMode(null),[current]);
   const input = useRef<HTMLTextAreaElement>(null);
 
   const file = useRef<HTMLInputElement>(null);
@@ -40,6 +49,9 @@ export default function InputBar({ welcome, isRunning, isConnected, approval, lo
   const [command, setCommand] = useState("");
   const busy = isRunning || approval || loading;
   const {source, excerpt} = documents;
+  const preferred = autoProvider(policy?.questions ?? "gemini",profiles);
+  const expected = source && (provider==="auto" || policy?.privacy==="no_context") ? "ollama"
+    : provider==="auto" ? preferred : provider;
   const close = () => {setMenu(false);closeLauncher();setCommand("")};
   useEffect(() => {
     const field = input.current!;
@@ -67,7 +79,7 @@ export default function InputBar({ welcome, isRunning, isConnected, approval, lo
     const question = !!source && (!!source.file || (!/\.pdf\b/i.test(value) &&
       /^(what|who|where|when|which|why|how|explain|summari[sz]e (it|this|the (file|document|pdf|page))|describe|quiz|tell me|(?:prepare|generate|give me|create|make|ask me|list) (?:\d+|some|five|ten|twenty) (?:interview |practice |quiz )?questions)\b/i.test(value)));
     if (question && !excerpt) {documents.open(source);return}
-    onSubmit(value, {planner,...(question?{document_text:excerpt,citation:{id:documents.id,page:documents.page}}:{})});
+    onSubmit(value, {planner,provider,...(question?{document_text:excerpt,citation:{id:documents.id,page:documents.page}}:{})});
     if (!launcher) setGoal("");
   };
   const canSend = !busy && isConnected;
@@ -87,18 +99,28 @@ export default function InputBar({ welcome, isRunning, isConnected, approval, lo
           onKeyDown={event => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) submit(event,goal);
           }}/>
-        {!source?.file && <label className="planner">
-          <select aria-label="Planner" value={planner} onChange={event => setPlanner(event.target.value as PlannerMode)}>
-            <option value="auto">Auto</option><option value="ollama">Ollama</option>
-            <option value="heuristic">Heuristic</option><option value="langgraph">LangGraph</option>
+        <label className="planner">
+          <select aria-label="Planner" disabled={busy || locked} value={active} onChange={event => setMode(event.target.value as Mode)}>
+            <option value="auto">Auto</option>
+            <option value="local">Local · Ollama</option>
+            <ProviderOptions/>
+            <optgroup label="Local planners">
+              <option value="ollama">Ollama planner</option>
+              <option value="heuristic">Heuristic</option><option value="langgraph">LangGraph</option>
+            </optgroup>
           </select><ChevronDown size={13}/>
-        </label>}
+        </label>
         {goal.length>1750 && <small>{goal.length}/2000</small>}
         <button type="submit" disabled={!goal.trim() || !canSend || (!!source?.file && !excerpt)} aria-label={isRunning ? "Agent is running" : "Send goal"}
           title="Enter to send · Shift+Enter for a new line" className="send">
           {isRunning ? <LoaderCircle className="animate-spin" size={19}/> : <ArrowUp size={20} strokeWidth={2.3}/>}
         </button>
       </form>
+      {planner==="auto" && <p className="compose-note">
+        {locked ? "Local AI only · " : source ? "Document questions · " : provider==="auto" ? "General questions · " : ""}
+        {expected==="ollama" ? ["Ollama",localModel].filter(Boolean).join(" · ")
+          : <>{expected==="gemini"?"Gemini":"OpenAI"} · {profiles[expected]?.model} · Review before sharing</>}
+      </p>}
       {source?.file && <p className="compose-note">{excerpt?"Questions use this page. Remove the PDF to run other tasks.":"Waiting for readable page text. Open the preview to change pages."}</p>}
       {!isConnected && <p role="status" className="offline">Waiting for the local agent. You can keep typing.</p>}
       {welcome && <div className="starters">

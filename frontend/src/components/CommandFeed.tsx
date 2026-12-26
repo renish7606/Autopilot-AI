@@ -3,6 +3,7 @@ import { ArrowDown, LoaderCircle, FileText } from "lucide-react";
 import type { AgentEvent, HistoryEntry, RunOptions, ApprovalHandler, StepReport } from "../lib/types";
 import ApprovalCard from "./ApprovalCard";
 import FlightMark from "./FlightMark";
+import { providerNames } from "./AiModels";
 import { documentFrom } from "../lib/documents";
 import InputBar, { type ComposerOptions } from "./InputBar";
 import StepCard from "./StepCard";
@@ -20,6 +21,18 @@ interface CommandFeedProps extends ComposerOptions {
   onSubmit: (goal: string, options: RunOptions) => void;
   onApprove: ApprovalHandler;
   onDeny: ApprovalHandler;
+}
+
+function AnswerSource({report}: {report: unknown}) {
+  if (!report || typeof report!=="object") return null;
+  if ("planner" in report && report.planner==="market") return <small>Public web search</small>;
+  if (!("provider" in report && "model" in report) || typeof report.model!=="string") return null;
+  const id = report.provider;
+  const reason = "route_reason" in report && typeof report.route_reason==="string" ? report.route_reason : "";
+  return id==="gemini" || id==="openai" || id==="ollama"
+    ? <><small title={reason}>{providerNames[id]} · {report.model}</small>
+      {"fallback" in report && typeof report.fallback==="string" &&
+        <small className="fallback-reason">Approved fallback · {report.fallback}</small>}</> : null;
 }
 
 function prettyStatus(status: string): string {
@@ -41,6 +54,12 @@ function UnsupportedCard({ message }: { message: string }) {
 
 export default function CommandFeed({ events, history, isRunning, isConnected, pendingApproval, loading, onSubmit, onApprove, onDeny, documents, launcher, closeLauncher, openConnection, startModel, starting }: CommandFeedProps) {
   const scroll = useRef<HTMLDivElement>(null);
+  const lastOptions = useRef<RunOptions>({});
+  function send(goal: string, options: RunOptions) {
+    // A numbered clarification continues the same selection, never an old attachment.
+    lastOptions.current = {planner:options.planner, provider:options.provider, workspace:options.workspace};
+    onSubmit(goal,options);
+  }
   const [away, setAway] = useState(false);
   const last = events[events.length - 1];
   const welcome = !documents.source && !events.length && !history.length && !isRunning;
@@ -68,6 +87,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
               const doc = entry.output && typeof entry.output === "object" ? documentFrom(entry.output as StepReport) : null;
               return <article key={entry.id} className="history-turn">
                 <div className="bubble">{entry.goal}</div>
+                <AnswerSource report={entry.output}/>
                 <p>{entry.summary}</p>
                 {doc && <button className="source-link" onClick={()=>documents.open(doc)}><FileText size={16}/>{doc.name}</button>}
                 <small>{prettyStatus(entry.status)} · {new Date(entry.timestamp).toLocaleString()}</small>
@@ -89,7 +109,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                   ? <ApprovalCard key={index} event={event} onApprove={(remember) => onApprove(event, remember)} onDeny={() => onDeny(event)} />
                   : null;
               case "approval_denied":
-                return <p key={index} className="text-sm text-zinc-400">Approval declined. The operation was not run.</p>;
+                return <p key={index} className="text-sm text-zinc-400">{event.message?.startsWith("Fallback") ? event.message : "Approval declined. The operation was not run."}</p>;
               case "clarification":
                 return <article key={`${index}-clarify`} className="notice-card">
                   <h3 className="text-sm font-medium text-zinc-200">More information needed</h3>
@@ -97,7 +117,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                   {Array.isArray(event.candidates) && event.candidates.length > 0 &&
                     <ol className="choices">{event.candidates.map((candidate, i) =>
                       <li key={i}><button disabled={last !== event || isRunning || loading || !isConnected}
-                        onClick={() => onSubmit(String(i + 1), { planner: "auto" })}>
+                        onClick={() => onSubmit(String(i + 1), lastOptions.current)}>
                         <span>{i+1}</span>{typeof candidate === "string" ? candidate : JSON.stringify(candidate)}
                       </button></li>)}</ol>}
                 </article>;
@@ -117,7 +137,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                 const isWindowsCmdError = /is not recognized as an internal or external command/i.test(
                   `${typeof plannedStderr === "string" ? plannedStderr : ""}\n${typeof outputStderr === "string" ? outputStderr : ""}`,
                 );
-                const failureHint = /MCP connections|Ollama|local model/i.test(report?.message ?? "") ? ""
+                const failureHint = report?.planner==="app_task" || /MCP connections|Ollama|local model/i.test(report?.message ?? "") ? ""
                   : ["search_web", "open_webpage"].includes(report?.plan?.tool_name ?? "")
                     ? "Check your internet connection or try a different public page."
                   : report?.status === "denied"
@@ -131,6 +151,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                   {heading==="AutoPilot" ? <div className="byline"><FlightMark/>AutoPilot</div> :
                     <h3 className={partial ? "partial" : success ? "complete" : "failure"}>{heading}</h3>}
                   {report?.summary && <p>{report.summary}</p>}
+                  <AnswerSource report={report}/>
                   {report?.message && <p className="answer">{report.message}</p>}
                   {last === event && report?.connection && <button className="source-link"
                     onClick={()=>openConnection(report.connection!)}>Review connection permissions</button>}
@@ -155,7 +176,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
         </div>
       </div>}
       {away && <button className="jump" onClick={jump} aria-label="Jump to latest"><ArrowDown size={17}/></button>}
-      <InputBar launcher={launcher} closeLauncher={closeLauncher} documents={documents} welcome={welcome} isRunning={isRunning} loading={loading} approval={!!pendingApproval} isConnected={isConnected} onSubmit={onSubmit}/>
+      <InputBar launcher={launcher} closeLauncher={closeLauncher} documents={documents} welcome={welcome} isRunning={isRunning} loading={loading} approval={!!pendingApproval} isConnected={isConnected} onSubmit={send}/>
     </section>
   );
 }

@@ -79,7 +79,7 @@ export function useAgent(): AgentClient {
           busy.current = event.event === "approval_required";
           setIsRunning(false);
         }
-        if (event.event === "task_completed" || event.event === "task_failed") setPendingApproval(null);
+        if (["task_completed","task_failed","approval_denied","error"].includes(event.event)) setPendingApproval(null);
         if (event.report?.planner === "document") event.citation = citation.current;
         appendEvent(event);
       };

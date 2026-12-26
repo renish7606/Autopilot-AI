@@ -55,6 +55,8 @@ export interface StepReport {
 }
 
 export interface AgentReport {
+  provider?: string;
+  model?: string;
   connection?: string;
   status: string;
   goal: string;
@@ -92,6 +94,7 @@ export interface HistoryEntry {
 export type PlannerMode = "auto" | "ollama" | "heuristic" | "langgraph";
 
 export interface RunOptions {
+  provider?: "auto" | "ollama" | "openai" | "gemini";
   planner?: PlannerMode;
   workspace?: string;
   document_text?: string;
