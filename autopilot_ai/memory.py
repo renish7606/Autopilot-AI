@@ -10,6 +10,8 @@ from collections.abc import Iterator
 from typing import Any
 from uuid import uuid4
 
+from .ai.state import ProviderState
+
 
 DEFAULT_MEMORY_PATH = Path(__file__).resolve().parents[1] / "data" / "autopilot_memory.db"
 
@@ -53,6 +55,8 @@ class TaskMemory:
                     ON task_history(session_id, id DESC);
                 """
             )
+
+        self.ai = ProviderState(self._connect)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
