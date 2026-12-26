@@ -50,8 +50,8 @@ def test_built_dashboard_approvals(tmp_path, monkeypatch):
     model = {"ollama_available": False, "model_ready": False, "model": "test-model"}
     monkeypatch.setattr(server, "_model_status", lambda: model.copy())
     monkeypatch.setattr(server, "_start_ollama", lambda: model.update(ollama_available=True, model_ready=True))
-    monkeypatch.setattr("autopilot_ai.questions.request_ollama_chat", lambda *a, **kw: "An example chat answer.")
-    monkeypatch.setattr("autopilot_ai.conversation.request_ollama_chat", lambda *a: "Answer about the sample PDF.")
+    monkeypatch.setattr("autopilot_ai.ai.runtime.request_ollama_chat", lambda *a, **kw: "An example chat answer.")
+    monkeypatch.setattr("autopilot_ai.conversation.generate", lambda *a: "Answer about the sample PDF.")
     manager = mcp_runtime.Manager(tmp_path / "mcp-config")
     accounts = {}
 
@@ -63,12 +63,20 @@ def test_built_dashboard_approvals(tmp_path, monkeypatch):
         return accounts.get(name)
 
     monkeypatch.setattr(mcp_runtime.cloud_auth, "vault", vault)
+    monkeypatch.setattr(server.credentials, "models", lambda *args: ["gemini-test", "gemini-test-two"])
+    shared = []
+    monkeypatch.setattr(server.providers, "complete",
+                        lambda *args: shared.append(args[3]) or "Example cloud answer.")
     monkeypatch.setattr(mcp_runtime, "manager", manager)
     monkeypatch.setattr(server, "DEFAULT_WORKSPACE", tmp_path)
     monkeypatch.setattr(server, "_memory", TaskMemory(":memory:"))
     monkeypatch.setattr(server, "_sessions", {})
     monkeypatch.setattr(server, "_pending_approvals", {})
     monkeypatch.setattr(server, "load_approved_dirs", lambda: [])
+    monkeypatch.setattr("autopilot_ai.tools.search_web", lambda query, max_results: {
+        "query":query, "provider":"DDGS multi-provider metasearch", "count":1, "results":[
+            {"rank":1, "title":"Test source", "url":"https://example.org/quote",
+             "snippet":"26 December 2024 24K gold price ₹200 per gram."}]})
     app = FastAPI()
     app.include_router(server.app.router)
     app.mount("/", StaticFiles(directory=dist, html=True))
@@ -106,9 +114,101 @@ def test_built_dashboard_approvals(tmp_path, monkeypatch):
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 button("Start Ollama").click()
                 page.get_by_text("Online", exact=True).wait_for()
+                button("Settings").click()
+                settings = page.get_by_role("dialog", name="Settings")
+                settings.locator(".ai-connection summary").first.click()
+                key = settings.get_by_label("Gemini API key")
+                assert key.get_attribute("type") == "password"
+                key.fill("dummy-browser-key-for-test")
+                settings.get_by_text("Test connection", exact=True).first.click()
+                settings.get_by_label("Gemini model").select_option("gemini-test-two")
+                button("Save model").click()
+                settings.get_by_text("Saved in Windows Credential Manager.").wait_for()
+                assert not key.input_value()
+                assert "dummy-browser-key" not in page.evaluate("JSON.stringify(localStorage)")
+                settings.get_by_label("Default answer provider").select_option("gemini")
+                button("Close Settings").click()
+                assert page.get_by_label("Planner").input_value() == "gemini"
+                page.get_by_label("Planner").select_option("auto")
+                page.get_by_text("General questions · Gemini · gemini-test-two", exact=False).wait_for()
+                for action in ("Deny", "Share once"):
+                    box.fill("Explain machine learning")
+                    box.press("Enter")
+                    page.get_by_text("Share this text with Gemini?").wait_for()
+                    assert not shared
+                    button(action).click()
+                    if action == "Deny":
+                        page.get_by_text("Approval declined.", exact=False).wait_for()
+                    else:
+                        page.get_by_text("Example cloud answer.").wait_for()
+                        page.get_by_text("Gemini · gemini-test-two", exact=True).wait_for()
+                assert shared == ["Explain machine learning"]
+                box.fill("Tell me gold price of 26/12/2024")
+                box.press("Enter")
+                page.get_by_text("Which market should I check", exact=False).wait_for()
+                box.fill("in rupees")
+                box.press("Enter")
+                page.get_by_text("Public web search", exact=True).wait_for()
+                page.locator(".answer").filter(has_text="₹200 per gram").wait_for()
+                assert shared == ["Explain machine learning"]
+                with monkeypatch.context() as planner:
+                    planner.setattr(server.providers, "complete", lambda *args:
+                                    '{"application":"notepad","action":"tables"}')
+                    planner.setattr("autopilot_ai.app_windows._target", lambda ref:
+                                    {"title":"Test tab", "editor":14, "pid":55, "handle":11, "created":"test"})
+                    planner.setattr("autopilot_ai.app_windows.insert", lambda step: {"characters":123,"saved":False})
+                    box.fill("make tables of 1 to 10 in notepad")
+                    box.press("Enter")
+                    page.get_by_text("Share this text with Gemini?").wait_for()
+                    button("Share once").click()
+                    review = page.get_by_role("region", name="Review operation")
+                    review.get_by_text("Notepad · Test tab · PID 55").wait_for()
+                    assert "10 x 10 = 100" in review.locator("pre").inner_text()
+                    button("Allow once").click()
+                    page.get_by_text("Inserted the text in Notepad and left it unsaved.").wait_for()
+                with monkeypatch.context() as backup:
+                    def unavailable(*args):
+                        raise server.providers.Unavailable("Gemini · Temporary outage")
+                    backup.setattr(server.providers, "complete", unavailable)
+                    box.fill("Explain optical lenses")
+                    box.press("Enter")
+                    button("Share once").click()
+                    page.get_by_text("Try local Ollama instead?").wait_for()
+                    assert not page.get_by_text("An example chat answer.",exact=True).count()
+                    button("Use Ollama once").click()
+                    page.get_by_text("Approved fallback",exact=False).wait_for()
+                button("Settings").click()
+                settings.get_by_text("Auto routing",exact=False).click()
+                settings.get_by_label("Auto questions").select_option("ollama")
+                settings.get_by_label("Auto app planning").select_option("openai")
+                settings.get_by_label("Auto fallback").select_option("off")
+                settings.get_by_label("AI privacy").select_option("local")
+                settings.get_by_text("Cloud AI requests and key tests",exact=False).wait_for()
+                assert page.get_by_label("Planner").is_disabled()
+                settings.get_by_text("Model usage",exact=False).click()
+                settings.get_by_text("3 requests · 1 failed",exact=False).wait_for()
+                settings.get_by_label("Usage period").select_option("1")
+                button("Clear usage").click()
+                button("Confirm clear all usage").click()
+                settings.get_by_text("No model requests recorded",exact=False).wait_for()
+                settings.get_by_label("Track usage locally").uncheck()
+                settings.get_by_text("Usage tracking is paused.",exact=False).wait_for()
+                settings.get_by_label("AI privacy").select_option("review")
+                settings.get_by_text("Auto routing",exact=False).click()
+                assert settings.get_by_label("Auto questions").input_value()=="ollama"
+                assert settings.get_by_label("Auto fallback").input_value()=="off"
+                assert not settings.get_by_label("Track usage locally").is_checked()
+                settings.locator(".ai-connection summary").first.click()
+                button("Remove key").click()
+                button("Confirm removal").click()
+                settings.get_by_text("Key removed from this PC.").wait_for()
+                button("Close Settings").click()
+                assert page.get_by_label("Planner").input_value() == "auto" and not accounts
+                button("New session").click()
                 box.fill("What is a PDF?")
                 box.press("Enter")
                 page.get_by_text("An example chat answer.", exact=True).wait_for()
+                page.locator(".outcome small").filter(has_text="Ollama ·").wait_for()
                 assert page.locator(".shell").evaluate("el => el.classList.contains('compact')")
                 button("Tasks").click()
                 page.get_by_role("dialog", name="Tasks").get_by_text("Answered", exact=False).wait_for()
