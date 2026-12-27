@@ -35,11 +35,49 @@ class AppRequest:
     previous: dict | None = None
 
 
-TaskRequest = str | WordDraft | FolderChoice | AppRequest
+@dataclass(frozen=True)
+class OpenPdfSummary:
+    goal: str
+    topic: str
+    names: tuple[str, ...] = ()
+
+
+TaskRequest = str | WordDraft | FolderChoice | AppRequest | OpenPdfSummary
 
 
 _PREFIX = re.compile(
     r"^(?:(?:hey|hi|bro|dude|autopilot|pl[sz]|please|kindly|(?:can|could|would) (?:you|u))[, ]+)+", re.I)
+
+
+def window_pdf_name(title):
+    """Only retain a basename, never a path, browser profile or window command."""
+    if not isinstance(title, str):
+        return None
+    match = re.match(r'([^<>:"/\\|?*\x00-\x1f]{1,195}?\.pdf)(?=$| (?:and \d+ more (?:page|tab)s?\b|[-–—] ))',
+                     title.strip(), re.I)
+    return match[1] if match else None
+
+
+def open_pdf_summary(goal: str, names=()) -> OpenPdfSummary | None:
+    text = _PREFIX.sub("", goal.strip().rstrip(".?!"))
+    match = re.fullmatch(
+        r"(?:summari[sz]e|give me (?:a |the )?summary of) (?:the |that |this |my )?"
+        r"(?:currently )?(?:open|opened) (?:([\w()' -]{1,160}?)[. ])?pdf(?: file)?(?: in (?:edge|chrome))?",
+        text, re.I)
+    if not match:
+        return None
+    return OpenPdfSummary(goal, (match[1] or "").strip(), tuple(names))
+
+
+def book_summary(goal: str) -> bool:
+    text = _PREFIX.sub("", goal.strip().rstrip(".?!"))
+    if re.search(r'\b(?:file|pdf|docx?|downloads|workspace|folder|open|save|write|send|then)\b', text, re.I):
+        return False
+    return bool(re.fullmatch(
+        r"(?:summari[sz]e|give me (?:a |the )?summary of) (?:the )?"
+        r'(?:book [\w "\x27,&()-]{1,160}|[\w "\x27,&()-]{1,160} book)', text, re.I))
+
+
 _FOLDER = r"(?:downloads?|downlaods|dowloads|donwloads|workspace|desktop|documents)"
 _KIND = r"(?:pdfs?|pdf files?|pdf documents?|pfds?|text files?|word documents?|images?|photos?|spreadsheets?|excel files?|presentations?)"
 _SAVE = (r"(?:save|export|put|write) (?:it|this|that|them|those|these|(?:the |these |those )?"

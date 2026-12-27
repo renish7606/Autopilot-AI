@@ -201,6 +201,22 @@ def test_auto_general_question_and_followup(app, store, wire, connected, expecte
         assert len(wire) == 2
 
 
+def test_book_overview_is_reviewed_as_a_question(app, store, wire, monkeypatch):
+    connect_both(store)
+    monkeypatch.setattr("autopilot_ai.langgraph_agent.runner.run_langgraph_goal",
+                        lambda *a,**kw:pytest.fail("A book title is not a file path"))
+    with app.websocket_connect("/ws/agent", headers=HEADERS) as ws:
+        goal="summarize Atomic habits book"
+        ws.send_json({"type":"run_goal","provider":"auto","goal":goal})
+        review=until(ws,"approval_required")
+        assert review["cloud_provider"]=="Gemini" and review["prompt"]==goal
+        assert "general knowledge" in review["instructions"] and not wire
+        decide(ws,review)
+        report=until(ws,"task_completed")["report"]
+        assert report["planner"]=="chat" and "No PDF was read" in report["summary"]
+        assert report["provider"]=="gemini" and len(wire)==1
+
+
 def test_auto_local_override_documents_and_tools(app, store, wire, monkeypatch):
     monkeypatch.setattr(runtime, "request_ollama_chat", lambda *a, **kw: "Local answer")
     monkeypatch.setenv("AUTOPILOT_MODEL", "local-test")

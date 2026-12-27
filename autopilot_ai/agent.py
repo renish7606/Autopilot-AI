@@ -15,6 +15,7 @@ from .connectors.windows import WindowChoices
 from .scopes import AmbiguousReadFile, AmbiguousSearchScope, _resolve_read_scope, _resolve_search_scope
 from .routing import route_request
 from .intent import AppRequest, FolderChoice, TaskRequest, WordDraft, discover, informal_command
+from .intent import OpenPdfSummary, open_pdf_summary, book_summary
 from .ai import tasks
 from . import app_windows
 from . import market, questions
@@ -56,6 +57,12 @@ def run_goal(
         return preview_word(request, policy, registry)
     auto = planner == "auto" and not desktop_delay_seconds
     if auto:
+        pdf = request if isinstance(request, OpenPdfSummary) else open_pdf_summary(goal)
+        if pdf:
+            from .workflows import summarize_open_pdf
+            return summarize_open_pdf(pdf, policy, registry)
+        if book_summary(goal):
+            return questions.general_answer(goal, book=True)
         application = request if isinstance(request, AppRequest) else tasks.recognize(goal)
         if application:
             return _application_task(application, policy, registry)

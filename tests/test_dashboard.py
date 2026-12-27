@@ -30,6 +30,58 @@ def _sample_pdf(path):
     writer.write(str(path))
 
 
+def test_open_pdf_from_verified_edge_title(tmp_path,monkeypatch):
+    from autopilot_ai.agent import run_goal
+    from autopilot_ai.conversation import ConversationSession
+    from autopilot_ai.memory import TaskMemory
+
+    workspace=tmp_path/"workspace"
+    workspace.mkdir()
+    downloads=tmp_path/"Downloads"
+    nested=downloads/"Books"
+    nested.mkdir(parents=True)
+    pdf=nested/"Atomic habits ( PDFDrive ).pdf"
+    _sample_pdf(pdf)
+    (workspace/"Atomic Habits notes.pdf").write_bytes(b"Wrong document")
+    memory=TaskMemory(":memory:")
+    chat=ConversationSession(memory)
+    windows={"windows":[{"title":"ChatGPT"},{"title":pdf.name+" and 1 more page - Personal - Microsoft Edge",
+                         "state":"minimized"}, {"title":r"..\private.pdf - Edge"}]}
+    def listing(verified=True):
+        chat.handle("List open windows",lambda goal: {
+            "goal":goal,"status":"completed","plan":{"tool_name":"mcp_windows_list"},
+            "tool_result":{"status":"success","output":windows},"verification":{"passed":verified}})
+    prompts=[]
+    monkeypatch.setattr("autopilot_ai.ai.runtime.request_ollama_chat",
+                        lambda prompt,*args,**kw:prompts.append(prompt) or "Summary based on sample text")
+    monkeypatch.setattr("autopilot_ai.langgraph_agent.runner.run_langgraph_goal",
+                        lambda *a,**kw:pytest.fail("Unexpected desktop or model planning"))
+    goal="can you summarize that open atomic habit pdf"
+    run=lambda text:run_goal(text,workspace,approved_dirs=[downloads])
+    listing()
+    assert memory.get_context(chat.session_id)["window_pdfs"]==[pdf.name]
+    chat=ConversationSession(memory,chat.session_id)
+    result=chat.handle(goal,run)
+    assert result["status"]=="completed" and result["plan"]["tool_name"]=="read_file_contents"
+    assert result["tool_result"]["output"]["path"]==str(pdf)
+    assert "First page" in prompts[0] and "Microsoft Edge" not in prompts[0]
+    assert chat.handle("Summarize it",run)["answer"]=="Summary based on sample text"
+    listing()
+    missing=chat.handle(goal,lambda text:run_goal(text,workspace))
+    assert missing["status"]=="clarification_required" and "Attach" in missing["question"]
+    listing(False)
+    choices=chat.handle(goal,run)
+    assert choices["status"]=="clarification_required" and len(choices["candidates"])==2
+    listing()
+    _sample_pdf(workspace/pdf.name)
+    choices=chat.handle("Summarize that open PDF",run)
+    assert choices["status"]=="clarification_required" and len(choices["candidates"])==2
+    assert len(prompts)==2
+    selected=chat.handle("1",run)
+    assert selected["answer"]=="Summary based on sample text"
+    assert selected["tool_result"]["output"]["path"]==choices["candidates"][0]
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(os.environ.get("AUTOPILOT_RUN_BROWSER_INTEGRATION") != "1",
                     reason="enable local Chromium tests to exercise the dashboard")
@@ -241,6 +293,31 @@ def test_built_dashboard_approvals(tmp_path, monkeypatch):
                 button("Switch theme").click()
                 assert page.locator("html").get_attribute("data-theme") == "light"
                 button("Switch theme").click()
+                with monkeypatch.context() as desktop:
+                    open_pdf = tmp_path / "Atomic habits ( PDFDrive ).pdf"
+                    _sample_pdf(open_pdf)
+                    title = open_pdf.name + " and 1 more page - Personal - Microsoft Edge"
+                    run_goal = server.run_goal
+                    def simulate_windows(task, *args, **kwargs):
+                        if task == "List open windows":
+                            return {"goal":task,"status":"completed","plan":{"tool_name":"mcp_windows_list"},
+                                    "tool_result":{"status":"success","output":{
+                                        "windows":[{"title":title,"state":"minimized"}],"text":title}},
+                                    "verification":{"passed":True,"summary":"Verified test windows."}}
+                        return run_goal(task,*args,**kwargs)
+                    desktop.setattr(server,"run_goal",simulate_windows)
+                    box.fill("List open windows")
+                    box.press("Enter")
+                    page.get_by_text(title,exact=True).first.wait_for()
+                    box.fill("can you summarize that open atomic habit pdf")
+                    assert "Document questions · Ollama" in hint.inner_text()
+                    box.press("Enter")
+                    page.get_by_text("Answer about the sample PDF.",exact=True).wait_for()
+                    page.get_by_text("Page 1 of 2").wait_for()
+                    box.fill("summarize Atomic habits book")
+                    assert "General questions · Ollama" in hint.inner_text()
+                    box.press("Enter")
+                    page.get_by_text("Book overview from general knowledge. No PDF was read.").wait_for()
                 button("New session").click()
                 pdf = tmp_path / "sample.pdf"
                 _sample_pdf(pdf)

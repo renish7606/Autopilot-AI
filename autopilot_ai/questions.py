@@ -44,12 +44,17 @@ def is_question(goal):
             text, re.I)))
 
 
-def general_answer(goal):
+def general_answer(goal, *, book=False):
+    instructions = ("Answer the user's question directly. Explain unfamiliar terms, give useful examples "
+                    "and match the requested depth. Use plain text and clear paragraphs. State uncertainty. "
+                    "You have no tools or live sources. Never guess current prices, scores or other live facts.")
+    if book:
+        instructions += (" Give a book overview from general knowledge. Do not claim to have read a file. "
+                         "If the title is ambiguous or unfamiliar, ask for the author.")
     with general_information():
-        answer = ask(goal, "Answer the user's question directly. Explain unfamiliar terms, give useful examples "
-                     "and match the requested depth. Use plain text and clear paragraphs. State uncertainty. "
-                     "You have no tools or live sources. Never guess current prices, scores or other live facts.")
+        answer = ask(goal, instructions)
     return {"goal": goal, "planner": "chat", "status": "answered" if answer else "error",
+            **({"summary": "Book overview from general knowledge. No PDF was read."} if book and answer else {}),
             "message": answer or MODEL_HELP}
 
 

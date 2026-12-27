@@ -6,7 +6,7 @@ import re
 from .agent import execute_steps, tool_step
 from .connectors.catalog import direct_step
 from .conversation import _answer_from_read
-from .intent import Discovery, WordDraft
+from .intent import Discovery, OpenPdfSummary, WordDraft
 from .planner import _requested_extensions
 
 
@@ -45,6 +45,46 @@ def _relevant(request, path):
             request.topic != "cv" or "cv" in re.split(r"[\W_]+", path.stem.lower()))
     return (path.suffix.lower() in (_extensions(request.kind) or [])
             and all(token in path.stem.lower() for token in request.topic.replace("preparation", "prep").split()))
+
+
+def _title_words(text):
+    return re.findall(r"[^\W_]+", text.casefold())
+
+
+def summarize_open_pdf(request: OpenPdfSummary, policy, registry):
+    """Look up a title in approved roots. A browser title alone never supplies file contents."""
+    words = _title_words(request.topic)
+
+    def matches(name):
+        parts = _title_words(Path(name).stem)
+        return all(word in parts or word+"s" in parts for word in words)
+
+    names = [name for name in request.names if matches(name)]
+    clarification = {"goal": request.goal, "status": "clarification_required"}
+    if not words and len(names) != 1:
+        return {**clarification, "question": "Which open PDF do you mean? Include its title or attach the PDF."}
+    exact = names[0] if len(names) == 1 else None
+    args = {"path": ".", "max_results": 500, "query": exact or max(words, key=len),
+            "match_mode": "exact" if exact else "contains"}
+    search = tool_step("search_files", args, "Find the PDF in approved folders.")
+    found = execute_steps(request.goal, policy, registry, [search], "heuristic")
+    if found["status"] != "completed":
+        if found["status"] == "partially_completed":
+            found["message"] = "The search was incomplete. Attach the PDF or give its full approved path."
+        return found
+    paths = [path for path in found["tool_result"]["output"]["matches"]
+             if Path(path).suffix.casefold() == ".pdf" and matches(Path(path).name)]
+    if not paths:
+        return {**clarification, "question": "I couldn't find that PDF in approved folders. A window title "
+                "doesn't contain the document. Attach the PDF or approve the folder that contains it."}
+    if len(paths) > 1 or not exact:
+        return {**clarification, "candidate_kind": "read_file", "requested_tool": "summarize",
+                "candidates": paths, "question": "Which file should I summarize? Check the path against your open PDF."}
+    read = tool_step("read_file_contents", {"path": paths[0]})
+    result = execute_steps(request.goal, policy, registry, [read], "heuristic")
+    if result["status"] == "completed":
+        _answer_from_read(request.goal, "summarize", result)
+    return result
 
 
 def run_discovery(goal, request, policy, registry):

@@ -9,6 +9,7 @@ from .ai import tasks
 from .connectors.catalog import CLOUD, TOOLS, cloud_intent
 from .memory import TaskMemory
 from .intent import FolderChoice, TaskRequest, WordDraft, answer_followup, discover, document_followup, word_target
+from .intent import open_pdf_summary, window_pdf_name
 from .questions import MODEL_HELP, ask, document_prompt, question_list
 from .session_state import SessionState
 from .planner import ModelPlannerError
@@ -37,6 +38,10 @@ class ConversationSession:
         self._selected_path: str | None = None
         self._retry_read: str | None = None
         context = self.memory.get_context(self.session_id)
+        names = context.get("window_pdfs", [])
+        self._window_pdfs = tuple(
+            name for name in names[:60] if isinstance(name, str) and window_pdf_name(name) == name
+        ) if isinstance(names, list) else ()
         self._answer = context.get("answer", "")
         self._general_answer = context.get("general_answer") is True
         topic = context.get("original_question")
@@ -64,6 +69,7 @@ class ConversationSession:
 
     def _clear(self) -> None:
         self.state.clear()
+        self._window_pdfs = ()
         self._general_answer = False
         self._original_question = ""
         self._market = None
@@ -72,6 +78,8 @@ class ConversationSession:
 
     def _checkpoint(self) -> dict[str, Any]:
         data: dict[str, Any] = {}
+        if self._window_pdfs:
+            data["window_pdfs"] = self._window_pdfs
         if self._app:
             data["app"] = self._app
         if self._market:
@@ -154,6 +162,11 @@ class ConversationSession:
             if result.get("status") != "success" or item.get("verification", {}).get("passed") is not True:
                 continue
             output = result.get("output", {})
+            if name == "mcp_windows_list":
+                self._window_pdfs = tuple(dict.fromkeys(
+                    pdf for row in output.get("windows", [])[:60]
+                    if isinstance(row, dict) and (pdf := window_pdf_name(row.get("title")))))
+                continue
             if name == "launch_app":
                 self._app = app_windows.launched(output)
                 continue
@@ -307,9 +320,9 @@ class ConversationSession:
             return {"status": "candidate_selected", "goal": message, "selected_path": selected,
                     "message": f"Selected {selected}. No file was opened or changed."}
 
-        application = tasks.recognize(message, self._app)
+        request = open_pdf_summary(message, self._window_pdfs) or tasks.recognize(message, self._app)
         self._clear()
-        return self._new_task(message, run_task, application)
+        return self._new_task(message, run_task, request)
 
     def _act(self, message: str, action: str, path: str, run_task: TaskRunner) -> dict[str, Any]:
         if not _valid_path(path):
