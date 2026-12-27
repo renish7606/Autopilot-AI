@@ -1,4 +1,5 @@
 import { ShieldAlert } from "lucide-react";
+import { providerNames } from "./AiModels";
 import type { AgentEvent } from "../lib/types";
 
 interface ApprovalCardProps {
@@ -37,6 +38,8 @@ export default function ApprovalCard({ event, onApprove, onDeny }: ApprovalCardP
         <ShieldAlert size={17} className="mt-0.5 shrink-0 text-amber-500" />
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-medium text-zinc-100">Approval required</h3>
+          {(event.provider==="gemini" || event.provider==="openai") && typeof event.model==="string" &&
+            <small>Planned with {providerNames[event.provider]} · {event.model}</small>}
           <p className="mt-2 text-sm text-zinc-300">{plan?.description ?? (actions.length ? `${actions.length} planned action(s) will modify data.` : "This operation will change data.")}</p>
           {plan?.risk_level && <p className="mt-2 text-xs text-amber-500">Risk: {plan.risk_level}</p>}
           {notepad && args && <p className="mt-2 break-all text-xs text-zinc-300">Notepad · {String(args.title)} · PID {String(args.pid)}</p>}

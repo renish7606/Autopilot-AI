@@ -56,18 +56,21 @@ def _client(provider, key, timeout):
         status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
         message = {
             400: "The request was rejected. Check the API key and selected model.",
-            401: "The API key was rejected. Replace it in Settings.",
+            401: "The API key was rejected. Replace it in Settings → AI models.",
             403: "Access denied. Check the API key and model permissions.",
             404: "Model unavailable. Refresh the model list in Settings.",
             429: "Quota or rate limit reached. Check billing or try again later.",
         }.get(status, "Request failed. Check your connection and provider settings.")
         chain = [exc, exc.__cause__, exc.__context__]
-        timed_out = any("timeout" in type(item).__name__.lower() for item in chain)
-        transient = (timed_out or status in (408, 429, 500, 502, 503, 504)
-                     or any(isinstance(item, httpx.TransportError) for item in chain)
-                     or type(exc).__name__ == "APIConnectionError")
+        timed_out = status == 408 or (status is None and any("timeout" in type(item).__name__.lower() for item in chain))
+        # An explicit authentication or permission failure takes precedence over nested transport errors.
+        transient = (timed_out or status in (429, 500, 502, 503, 504)
+                     or status is None and (any(isinstance(item, httpx.TransportError) for item in chain)
+                                            or type(exc).__name__ == "APIConnectionError"))
         if timed_out:
-            message = "The request timed out. Check the connection before trying again."
+            message = "The request timed out. Check your connection before retrying. The provider may still count the request."
+        elif status in (500, 502, 503, 504):
+            message = "The service is temporarily unavailable. Try again later or choose another model."
         error = Unavailable if transient else ProviderError
         raise error(f"{NAMES[provider]} · {message}") from None
 

@@ -7,7 +7,7 @@ import os
 import sqlite3
 from typing import Callable
 
-from ..planner import request_ollama_chat
+from ..planner import ModelPlannerError, request_ollama_chat
 from . import credentials, providers
 from .providers import ProviderError
 from .state import Preferences, ProviderState
@@ -86,7 +86,8 @@ def _routes(provider, purpose, policy):
     if purpose == "context":
         return ["ollama"], "Auto keeps document and tool context local"
     first = policy.planning if purpose == "planning" else policy.questions
-    reason = "Auto · App planning" if purpose == "planning" else "Auto · General questions"
+    reason = {"planning": "Auto · App planning", "followup": "Auto · Question follow-up",
+              "question": "Auto · General questions"}[purpose]
     if first == "ollama":
         return ["ollama"], reason
     other = "openai" if first == "gemini" else "gemini"
@@ -137,8 +138,15 @@ def generate(prompt, system, timeout, *, schema=None, cloud_plan=False):
                     answer = request_ollama_chat(prompt, system, timeout, schema=schema, local_only=True)
                 else:
                     answer = providers.complete(provider, entry["key"], model, prompt, system, timeout, schema)
+        except ModelPlannerError:
+            # Local failures become actionable task reports in questions.ask.
+            if choice and local:
+                choice.used_provider, choice.used_model = provider, model
+            raise
         except providers.Unavailable as exc:
-            if selected_id != "auto" or policy.fallback != "ask" or failure:
+            if failure:
+                raise providers.Unavailable(f"Backup also failed. {exc} No further request was made.") from None
+            if selected_id != "auto" or policy.fallback != "ask":
                 raise
             failure = str(exc)
             continue

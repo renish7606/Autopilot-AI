@@ -143,7 +143,11 @@ def test_built_dashboard_approvals(tmp_path, monkeypatch):
                         page.get_by_text("Example cloud answer.").wait_for()
                         page.get_by_text("Gemini · gemini-test-two", exact=True).wait_for()
                 assert shared == ["Explain machine learning"]
+                hint = page.locator(".compose-note").first
+                box.fill("Open Notepad")
+                assert "Local app launch" in hint.inner_text()
                 box.fill("Tell me gold price of 26/12/2024")
+                assert "Public web search" in hint.inner_text()
                 box.press("Enter")
                 page.get_by_text("Which market should I check", exact=False).wait_for()
                 box.fill("in rupees")
@@ -158,10 +162,12 @@ def test_built_dashboard_approvals(tmp_path, monkeypatch):
                                     {"title":"Test tab", "editor":14, "pid":55, "handle":11, "created":"test"})
                     planner.setattr("autopilot_ai.app_windows.insert", lambda step: {"characters":123,"saved":False})
                     box.fill("make tables of 1 to 10 in notepad")
+                    assert "App planning · Gemini · gemini-test-two" in hint.inner_text()
                     box.press("Enter")
                     page.get_by_text("Share this text with Gemini?").wait_for()
                     button("Share once").click()
                     review = page.get_by_role("region", name="Review operation")
+                    review.get_by_text("Planned with Gemini · gemini-test-two").wait_for()
                     review.get_by_text("Notepad · Test tab · PID 55").wait_for()
                     assert "10 x 10 = 100" in review.locator("pre").inner_text()
                     button("Allow once").click()
@@ -198,13 +204,29 @@ def test_built_dashboard_approvals(tmp_path, monkeypatch):
                 assert settings.get_by_label("Auto questions").input_value()=="ollama"
                 assert settings.get_by_label("Auto fallback").input_value()=="off"
                 assert not settings.get_by_label("Track usage locally").is_checked()
+                button("Close Settings").click()
+                box.fill("Explain gravity")
+                assert "General questions · Ollama" in hint.inner_text()
+                box.fill("Make tables in Notepad")
+                assert "App planning · Gemini" in hint.inner_text()
+                page.get_by_label("Planner").select_option("gemini")
+                button("Settings").click()
                 settings.locator(".ai-connection summary").first.click()
                 button("Remove key").click()
                 button("Confirm removal").click()
                 settings.get_by_text("Key removed from this PC.").wait_for()
                 button("Close Settings").click()
-                assert page.get_by_label("Planner").input_value() == "auto" and not accounts
+                assert page.get_by_label("Planner").input_value() == "gemini" and not accounts
+                box.fill("Explain gravity")
+                assert "Check connection" in hint.inner_text()
+                box.press("Enter")
+                button("Open AI settings").click()
+                settings.get_by_text("AI models",exact=True).wait_for()
+                assert settings.get_by_label("Default answer provider").input_value()=="gemini"
+                settings.get_by_label("Default answer provider").select_option("auto")
+                button("Close Settings").click()
                 button("New session").click()
+                assert page.get_by_label("Planner").input_value()=="auto"
                 box.fill("What is a PDF?")
                 box.press("Enter")
                 page.get_by_text("An example chat answer.", exact=True).wait_for()

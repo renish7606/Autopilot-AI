@@ -163,6 +163,7 @@ export default function Layout(props: LayoutProps) {
         onSettings={()=>{setSidebar(true);setPage("Settings")}}/>
       {model.startError && !model.status?.ollama_available && <p role="alert" className="alert-line">{model.startError}</p>}
       <CommandFeed key={view} events={props.events} history={props.history} isRunning={props.isRunning}
+        openSettings={()=>{setSidebar(true);setPage("Settings")}}
         openConnection={id=>{setSidebar(true);setConnection({id})}}
         startModel={model.status?.ollama_available ? undefined : model.startModel} starting={model.starting}
         loading={loading} isConnected={props.connected} pendingApproval={props.pendingApproval}

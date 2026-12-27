@@ -50,15 +50,24 @@ const Models = createContext<{
 export function ModelSettings({children,localModel}: {children: ReactNode; localModel?: string}) {
   const [profiles, setProfiles] = useState<Partial<Record<Cloud, Profile>>>({});
   const [policy,setPolicy] = useState<Preferences|null>(null);
+  const revision = useRef({gemini:0,openai:0});
   const refresh = useCallback(()=>{
     post<Preferences>("preferences").then(value=>
       setPolicy(old=>old && old.revision>value.revision ? old : value)
     ).catch(()=>setPolicy(null));
+    for (const id of ids) {
+      const version = ++revision.current[id];
+      request<Profile>(id,"status").then(profile=>{
+        if (version===revision.current[id]) setProfiles(old=>({...old,[id]:profile}));
+      }).catch(()=>{
+        if (version===revision.current[id]) setProfiles(old=>({...old,[id]:undefined}));
+      });
+    }
   },[]);
   async function save(patch: Partial<Preferences>) {
     if (!policy) throw new Error("Reload AI settings.");
     const saved = await post<Preferences>("preferences",{...policy,...patch});
-    setPolicy(saved);
+    setPolicy(old=>old && old.revision>saved.revision ? old : saved);
   }
   useEffect(()=>{
     refresh();
@@ -74,16 +83,9 @@ export function ModelSettings({children,localModel}: {children: ReactNode; local
     localStorage.setItem(preference, id);
   }
   function update(profile: Profile) {
+    revision.current[profile.id]++;
     setProfiles(previous=>({...previous,[profile.id]:profile}));
-    if (!profile.configured && current === profile.id) choose("auto");
   }
-  useEffect(()=>{
-    let live = true;
-    for (const id of ids) {
-      request<Profile>(id,"status").then(p=>{if (live) update(p)}).catch(()=>{});
-    }
-    return ()=>{live=false};
-  },[]);
   return <Models.Provider value={{profiles,current,localModel,choose,update,policy,save,refresh}}>{children}</Models.Provider>;
 }
 
@@ -93,10 +95,10 @@ export function useModels() {
   return state;
 }
 
-export function ProviderOptions() {
+export function ProviderOptions({selected}: {selected?: Provider}) {
   const {profiles,current} = useModels();
-  return <>{ids.filter(id=>profiles[id]?.configured || id===current).map(id=>
-    <option key={id} value={id}>{names[id]}</option>)}</>;
+  return <>{ids.filter(id=>profiles[id]?.configured || id===current || id===selected).map(id=>
+    <option key={id} value={id}>{names[id]}{profiles[id]?.configured===false?" · Disconnected":""}</option>)}</>;
 }
 
 function Connection({id}: {id: Cloud}) {

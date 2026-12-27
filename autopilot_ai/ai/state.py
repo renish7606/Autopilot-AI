@@ -49,6 +49,7 @@ def _today():
 class ProviderState:
     def __init__(self, connect):
         self._connect = connect
+        self._usage_generation = 0
         with connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS ai_preferences (
@@ -91,6 +92,7 @@ class ProviderState:
             yield
             return
         counts = {}
+        generation = self._usage_generation
         token = _counts.set(counts)
         started = monotonic()
         failed = True
@@ -101,19 +103,19 @@ class ProviderState:
             _counts.reset(token)
             duration = round((monotonic() - started) * 1000)
             try:
-                self._record(provider, model, settings.revision, failed, duration, counts)
+                self._record(provider, model, settings.revision, generation, failed, duration, counts)
             except (sqlite3.Error, ValueError):
                 # A logging failure must never cause a second paid attempt.
                 pass
 
-    def _record(self, provider, model, revision, failed, duration, counts):
+    def _record(self, provider, model, revision, generation, failed, duration, counts):
         if not re.fullmatch(r"[\w.:-]{1,100}", model) or re.search(r"(?i)(?:sk-|AIza|AQ\.)", model):
             model = "custom"
         day = _today()
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             current = self._read(db)
-            if not current.tracking or current.revision != revision:
+            if generation != self._usage_generation or not current.tracking or current.revision != revision:
                 return
             db.execute("DELETE FROM ai_usage WHERE day < ?", ((day - timedelta(days=29)).isoformat(),))
             db.execute("""
@@ -144,3 +146,6 @@ class ProviderState:
     def reset(self):
         with self._connect() as db:
             db.execute("DELETE FROM ai_usage")
+            # The dashboard shares one ProviderState. Invalidate in-flight measurements
+            # under the same SQLite write lock without cancelling pending reviews.
+            self._usage_generation += 1

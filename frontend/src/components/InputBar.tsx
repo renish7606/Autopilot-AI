@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { PlannerMode, RunOptions } from "../lib/types";
 import type { DocumentControls } from "../lib/documents";
 import Modal from "./Modal";
-import { autoProvider, ProviderOptions, useModels } from "./AiModels";
+import { autoProvider, providerNames, ProviderOptions, useModels } from "./AiModels";
 
 export interface ComposerOptions {
   documents: DocumentControls;
@@ -11,6 +11,7 @@ export interface ComposerOptions {
   closeLauncher: () => void;
 }
 interface InputBarProps extends ComposerOptions {
+  previousDocument: boolean;
   welcome: boolean;
   isRunning: boolean;
   isConnected: boolean;
@@ -31,14 +32,33 @@ const actions = [
   { label: "Search the web", goal: "Search the web for Python 3.12 release notes", Icon: Search },
 ];
 
-export default function InputBar({ welcome, isRunning, isConnected, approval, loading, onSubmit, documents, launcher, closeLauncher }: InputBarProps) {
+// A hint only. Drafts stay in the browser until submission. The server chooses
+// the actual route and reviews the exact text before any cloud request.
+function routeHint(text: string, document: boolean, previousDocument: boolean) {
+  if (document || /\b[\w.-]+\.pdf\b/i.test(text) || /\bopen(?:ed)?\b.*\bpdf\b/i.test(text))
+    return "Document questions";
+  if (/^(?:list|show) (?:all )?(?:open |visible )?windows[.!]?$/i.test(text)) return "Window list";
+  if (/^(?:open|launch) (?:notepad|calculator|chrome|edge|paint|explorer)[.!]?$/i.test(text))
+    return "Local launch";
+  if (/^(?:in )?(?:rupees|inr|usd|dollars)[?.!]?$/i.test(text) ||
+      (/^(?:tell me|give me|show me|what|how much|gold|silver|today|current|latest|price|rate|cost|(?:18|22|24)\s*k)\b/i.test(text)
+        && /\b(?:gold|silver)\b/i.test(text) && /\b(?:prices?|rates?|cost|worth|how much)\b/i.test(text)))
+    return "Public quote";
+  if (/^(?:give (?:me )?(?:an?|another|one more) example|tell me more|make (?:it|that|this) |explain (?:it|that)|what about |translate (?:it|that) |summari[sz]e it)/i.test(text))
+    return previousDocument ? "Document follow-up" : "Question follow-up";
+  if (!/^(?:what|how|why|when|where|explain|describe|tell me about)\b/i.test(text)
+      && /\b(?:notepad|calculator|chrome|edge|paint|explorer|(?:minimize|maximize|restore|focus) it)\b/i.test(text))
+    return "App planning";
+  return "General questions";
+}
+
+export default function InputBar({ welcome, isRunning, isConnected, approval, loading, onSubmit, documents, launcher, closeLauncher, previousDocument }: InputBarProps) {
   const [goal, setGoal] = useState("");
   const {profiles,current,localModel,policy} = useModels();
   type Mode = PlannerMode | "gemini" | "openai" | "local";
   const [mode,setMode] = useState<Mode | null>(null);
-  const selected = mode === "gemini" || mode === "openai" ? profiles[mode]?.configured ? mode : null : mode;
   const locked = policy?.privacy==="local";
-  const active = locked ? "local" : selected ?? (current==="ollama" ? "local" : current);
+  const active = locked ? "local" : mode ?? (current==="ollama" ? "local" : current);
   const provider = active==="gemini" || active==="openai" || active==="auto" ? active : "ollama";
   const planner = active==="gemini" || active==="openai" || active==="local" ? "auto" : active;
   useEffect(()=>setMode(null),[current]);
@@ -49,9 +69,29 @@ export default function InputBar({ welcome, isRunning, isConnected, approval, lo
   const [command, setCommand] = useState("");
   const busy = isRunning || approval || loading;
   const {source, excerpt} = documents;
-  const preferred = autoProvider(policy?.questions ?? "gemini",profiles);
-  const expected = source && (provider==="auto" || policy?.privacy==="no_context") ? "ollama"
-    : provider==="auto" ? preferred : provider;
+  function usesPage(value: string) {
+    return !!source && (!!source.file || (!/\.pdf\b/i.test(value) &&
+      /^(what|who|where|when|which|why|how|explain|summari[sz]e (it|this|the (file|document|pdf|page))|describe|quiz|tell me|(?:prepare|generate|give me|create|make|ask me|list) (?:\d+|some|five|ten|twenty) (?:interview |practice |quiz )?questions)\b/i.test(value)));
+  }
+  function hint() {
+    const value = goal.trim();
+    const route = routeHint(value,usesPage(value) || (!value && !!source),previousDocument);
+    if (route==="Window list") return "Windows · List visible windows";
+    if (route==="Local launch") return "Windows · Local app launch";
+    if (route==="Public quote") return "Market quotes · Public web search";
+    if (!policy) return "Check AI settings for model availability";
+    const document = route==="Document questions" || route==="Document follow-up";
+    const local = locked || (document && provider==="auto") ||
+      (policy.privacy==="no_context" && (document || route==="Question follow-up"));
+    const preferred = route==="App planning" ? policy.planning : policy.questions;
+    const expected = local ? "ollama" : provider==="auto" ? autoProvider(preferred,profiles) : provider;
+    const prefix = locked ? "Local AI only" : route;
+    if (expected==="ollama") return route==="App planning" ? "App planning · Local shortcuts"
+      : [prefix,"Ollama",localModel].filter(Boolean).join(" · ");
+    const profile = profiles[expected];
+    if (!profile?.configured) return providerNames[expected]+" · Check connection in Settings → AI models";
+    return [prefix,providerNames[expected],profile.model,"Review before sharing"].join(" · ");
+  }
   const close = () => {setMenu(false);closeLauncher();setCommand("")};
   useEffect(() => {
     const field = input.current!;
@@ -76,9 +116,8 @@ export default function InputBar({ welcome, isRunning, isConnected, approval, lo
     if (!value || busy || !isConnected) return;
     if (launcher) close();
     // File questions use only the bounded excerpt. Explicit PC operations keep the normal approval flow.
-    const question = !!source && (!!source.file || (!/\.pdf\b/i.test(value) &&
-      /^(what|who|where|when|which|why|how|explain|summari[sz]e (it|this|the (file|document|pdf|page))|describe|quiz|tell me|(?:prepare|generate|give me|create|make|ask me|list) (?:\d+|some|five|ten|twenty) (?:interview |practice |quiz )?questions)\b/i.test(value)));
-    if (question && !excerpt) {documents.open(source);return}
+    const question = usesPage(value);
+    if (question && source && !excerpt) {documents.open(source);return}
     onSubmit(value, {planner,provider,...(question?{document_text:excerpt,citation:{id:documents.id,page:documents.page}}:{})});
     if (!launcher) setGoal("");
   };
@@ -103,7 +142,7 @@ export default function InputBar({ welcome, isRunning, isConnected, approval, lo
           <select aria-label="Planner" disabled={busy || locked} value={active} onChange={event => setMode(event.target.value as Mode)}>
             <option value="auto">Auto</option>
             <option value="local">Local · Ollama</option>
-            <ProviderOptions/>
+            <ProviderOptions selected={provider}/>
             <optgroup label="Local planners">
               <option value="ollama">Ollama planner</option>
               <option value="heuristic">Heuristic</option><option value="langgraph">LangGraph</option>
@@ -116,11 +155,7 @@ export default function InputBar({ welcome, isRunning, isConnected, approval, lo
           {isRunning ? <LoaderCircle className="animate-spin" size={19}/> : <ArrowUp size={20} strokeWidth={2.3}/>}
         </button>
       </form>
-      {planner==="auto" && <p className="compose-note">
-        {locked ? "Local AI only · " : source ? "Document questions · " : provider==="auto" ? "General questions · " : ""}
-        {expected==="ollama" ? ["Ollama",localModel].filter(Boolean).join(" · ")
-          : <>{expected==="gemini"?"Gemini":"OpenAI"} · {profiles[expected]?.model} · Review before sharing</>}
-      </p>}
+      {planner==="auto" && (!busy || goal) && <p className="compose-note">{hint()}</p>}
       {source?.file && <p className="compose-note">{excerpt?"Questions use this page. Remove the PDF to run other tasks.":"Waiting for readable page text. Open the preview to change pages."}</p>}
       {!isConnected && <p role="status" className="offline">Waiting for the local agent. You can keep typing.</p>}
       {welcome && <div className="starters">

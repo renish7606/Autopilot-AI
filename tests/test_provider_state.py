@@ -89,3 +89,17 @@ def test_parallel_counters_and_tracking_disabled_in_flight(tmp_path):
     row, = ai.usage()
     assert row["requests"]==12 and row["tokens"]==sum(range(12))+12
     assert row["measured"]==12
+
+
+def test_reset_during_generation_does_not_restore_old_counters(tmp_path):
+    path=tmp_path/"memory.db"
+    ai=TaskMemory(path).ai
+    prefs=ai.preferences()
+    with ai.measure("gemini","gemini-test",prefs):
+        state.tokens(10,3)
+        ai.reset()
+    assert not TaskMemory(path).ai.usage()
+    with ai.measure("gemini","gemini-test",prefs):
+        state.tokens(None,None)
+    row,=TaskMemory(path).ai.usage()
+    assert row["requests"]==1 and row["tokens"] is None

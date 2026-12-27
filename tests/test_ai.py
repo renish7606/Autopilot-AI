@@ -190,6 +190,8 @@ def test_auto_general_question_and_followup(app, store, wire, connected, expecte
             assert MODELS[expected] in str(preview) and len(wire) == i
             if i:
                 assert "Previous answer:\nAnswer" in preview["prompt"]
+                assert "Original question:\nExplain LangGraph in detail" in preview["prompt"]
+                assert "follow-up" in preview["route_reason"].lower()
             message["session_id"] = preview["session_id"]
             ws.send_json({"type":"approve", "session_id":preview["session_id"], "approval_id":preview["approval_id"]})
             result = until(ws, "task_completed")["report"]
@@ -244,6 +246,91 @@ def preferences(app, **changes):
 def connect_both(store):
     for name, model in MODELS.items():
         store["ai-"+name] = {"key":KEY,"model":model,"revision":"test"}
+
+
+def test_mixed_session_does_not_reuse_a_model_or_private_context(app, store, wire, monkeypatch):
+    connect_both(store)
+    preferences(app, questions="openai", planning="gemini")
+    local = []
+    monkeypatch.setattr(runtime, "request_ollama_chat", lambda prompt,*a,**kw:
+                        local.append(prompt) or "Private PDF answer")
+    monkeypatch.setattr("autopilot_ai.tools.search_web", lambda query,max_results: {
+        "query":query, "provider":"DDGS multi-provider metasearch", "count":1,
+        "results":[{"rank":1, "title":"Test price", "url":"https://example.org/quote",
+                    "snippet":"26 December 2024 24K gold ₹200 per gram."}]})
+    with app.websocket_connect("/ws/agent", headers=HEADERS) as ws:
+        req = {"type":"run_goal", "provider":"auto"}
+        for goal in ("Explain LangGraph", "Give me an example"):
+            ws.send_json({**req, "goal":goal})
+            review = until(ws, "approval_required")
+            req["session_id"] = review["session_id"]
+            assert review["model"] == MODELS["openai"]
+            decide(ws,review)
+            assert until(ws,"task_completed")["report"]["provider"] == "openai"
+        ws.send_json({**req, "goal":"Explain this page", "document_text":"Private PDF text"})
+        assert until(ws,"task_completed")["report"]["provider"] == "ollama"
+        server._sessions.clear()
+        ws.send_json({**req,"goal":"Give me an example"})
+        assert until(ws,"task_completed")["report"]["provider"] == "ollama"
+        assert len(local)==2 and "Private PDF answer" in local[-1] and "LangGraph" not in local[-1]
+        ws.send_json({**req,"goal":"Make tables of 1 to 10 in Notepad"})
+        review = until(ws,"approval_required")
+        assert review["model"] == MODELS["gemini"] and "Private PDF" not in str(review)
+        decide(ws,review,"deny")
+        until(ws,"approval_denied")
+        ws.send_json({**req,"goal":"Gold price 26/12/2024 in rupees"})
+        result = until(ws,"task_completed")["report"]
+        assert result["planner"]=="market" and "provider" not in result and "₹200" in result["message"]
+        assert len(wire)==2 and len(local)==2
+        history = server._memory.get_recent_history(req["session_id"])
+        assert history[-1]["output"]["planner"]=="market"
+        assert app.post("/api/ai/reset-usage",json={"confirm":True}).is_success
+        assert server._memory.get_recent_history(req["session_id"]) == history
+
+
+@pytest.mark.parametrize("status", [408, 429, 503, "timeout"])
+def test_auto_transport_failure_requires_a_fresh_review(app, store, monkeypatch, status):
+    connect_both(store)
+    sent = []
+    def fail(self, request):
+        sent.append(request.url.host)
+        if status=="timeout":
+            raise httpx.ReadTimeout(KEY,request=request)
+        return httpx.Response(status,json={"error":{"message":KEY,"code":status}})
+    monkeypatch.setattr(httpx.HTTPTransport,"handle_request",fail)
+    with app.websocket_connect("/ws/agent",headers=HEADERS) as ws:
+        ws.send_json({"type":"run_goal","provider":"auto","goal":"Explain gravity"})
+        decide(ws,until(ws,"approval_required"))
+        backup = until(ws,"approval_required")
+        assert backup["cloud_provider"]=="OpenAI"
+        if status in ("timeout",408):
+            assert "timed out" in backup["fallback"]
+        decide(ws,backup,"deny")
+        until(ws,"approval_denied")
+    assert sent==["generativelanguage.googleapis.com"]
+
+
+def test_manual_connection_error_and_offline_backup(app,store,wire,monkeypatch):
+    from autopilot_ai.planner import ModelPlannerError
+    def offline(*a,**kw):
+        raise ModelPlannerError("offline")
+    def unavailable(*a):
+        raise providers.Unavailable("Gemini · rate limit")
+    monkeypatch.setattr(runtime,"request_ollama_chat",offline)
+    monkeypatch.setattr(providers,"complete",unavailable)
+    store["ai-gemini"]={"key":KEY,"model":MODELS["gemini"],"revision":"x"}
+    with app.websocket_connect("/ws/agent",headers=HEADERS) as ws:
+        req={"type":"run_goal","goal":"Explain gravity"}
+        ws.send_json({**req,"provider":"openai"})
+        error=until(ws,"error")
+        assert "Connect OpenAI" in error["message"] and error["recovery"]=="ai_settings"
+        ws.send_json({**req,"provider":"auto"})
+        decide(ws,until(ws,"approval_required"))
+        decide(ws,until(ws,"approval_required"))
+        report=until(ws,"task_failed")["report"]
+        assert "Start Ollama" in report["message"] and "Gemini" in report["fallback"]
+        assert report["provider"]=="ollama" and "model" in report
+    assert not wire
 
 
 def test_dashboard_settings_validation_and_scope(app, wire, store):

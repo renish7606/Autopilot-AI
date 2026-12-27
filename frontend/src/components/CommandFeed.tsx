@@ -9,6 +9,7 @@ import InputBar, { type ComposerOptions } from "./InputBar";
 import StepCard from "./StepCard";
 
 interface CommandFeedProps extends ComposerOptions {
+  openSettings: () => void;
   openConnection: (id:string) => void;
   startModel?: () => void;
   starting: boolean;
@@ -52,7 +53,7 @@ function UnsupportedCard({ message }: { message: string }) {
   </article>;
 }
 
-export default function CommandFeed({ events, history, isRunning, isConnected, pendingApproval, loading, onSubmit, onApprove, onDeny, documents, launcher, closeLauncher, openConnection, startModel, starting }: CommandFeedProps) {
+export default function CommandFeed({ events, history, isRunning, isConnected, pendingApproval, loading, onSubmit, onApprove, onDeny, documents, launcher, closeLauncher, openConnection, openSettings, startModel, starting }: CommandFeedProps) {
   const scroll = useRef<HTMLDivElement>(null);
   const lastOptions = useRef<RunOptions>({});
   function send(goal: string, options: RunOptions) {
@@ -62,6 +63,11 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
   }
   const [away, setAway] = useState(false);
   const last = events[events.length - 1];
+  const previous = [...events].reverse().find(event=>event.report)?.report ?? history[history.length-1]?.output;
+  const previousDocument = !!previous && typeof previous==="object" &&
+    (("planner" in previous && previous.planner==="document") ||
+     ("general_answer" in previous && previous.general_answer===false) ||
+     ("answer" in previous && typeof previous.answer==="string"));
   const welcome = !documents.source && !events.length && !history.length && !isRunning;
 
   function jump() {
@@ -166,7 +172,11 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                 </article>;
               }
               case "error":
-                return <article role="alert" key={`${index}-error`} className="notice-card">{event.message ?? "An unexpected server error occurred."}</article>;
+                return <article role="alert" key={`${index}-error`} className="notice-card">
+                  <p>{event.message ?? "An unexpected server error occurred."}</p>
+                  {last===event && event.recovery==="ai_settings" &&
+                    <button className="source-link" onClick={openSettings}>Open AI settings</button>}
+                </article>;
               default:
                 return null;
             }
@@ -176,7 +186,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
         </div>
       </div>}
       {away && <button className="jump" onClick={jump} aria-label="Jump to latest"><ArrowDown size={17}/></button>}
-      <InputBar launcher={launcher} closeLauncher={closeLauncher} documents={documents} welcome={welcome} isRunning={isRunning} loading={loading} approval={!!pendingApproval} isConnected={isConnected} onSubmit={send}/>
+      <InputBar previousDocument={previousDocument} launcher={launcher} closeLauncher={closeLauncher} documents={documents} welcome={welcome} isRunning={isRunning} loading={loading} approval={!!pendingApproval} isConnected={isConnected} onSubmit={send}/>
     </section>
   );
 }

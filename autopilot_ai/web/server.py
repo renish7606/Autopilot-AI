@@ -225,7 +225,7 @@ async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
         if isinstance(exc, SharingDeclined):
             await _send_event(ws, "approval_denied", session_id=session_id, message=str(exc))
         else:
-            await _send_event(ws, "error", message=str(exc), session_id=session_id)
+            await _send_event(ws, "error", message=str(exc), session_id=session_id, recovery="ai_settings")
     finally:
         _active_sessions.discard(session_id)
 
@@ -334,6 +334,7 @@ async def _run_and_report(
         plan = report["plan"]
         await _send_event(
             ws, "approval_required", goal=goal, plan=plan, approval_id=identifier,
+            **{key: report[key] for key in ("provider", "model", "route_reason", "fallback") if key in report},
             workspace=str(workspace), resolved_path=report.get("resolved_path"),
             resolved_source=report.get("resolved_source"),
             planned_actions=report.get("planned_actions", []),
