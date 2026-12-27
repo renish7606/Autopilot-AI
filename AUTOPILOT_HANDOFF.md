@@ -1,8 +1,8 @@
 # AutoPilot AI | Codex handoff and roadmap
 
-**Resume at Phase 8.9.** AutoPilot is a Windows assistant that answers questions, works with documents and performs approved actions on the PC. The goal is simple everyday use. A person should be able to describe a task naturally, see what will happen, approve sensitive actions and get a result they can verify.
+**Phase 8.9 is complete locally.** AutoPilot is a Windows assistant that answers questions, works with documents and performs approved actions on the PC. The goal is simple everyday use. A person should be able to describe a task naturally, see what will happen, approve sensitive actions and get a result they can verify.
 
-**Roadmap status.** The local project documents work through 8.8. The original checklist for 8.9–11 was unavailable. The sections below propose the remaining work based on the current implementation, user feedback and known limitations. They are open tasks, not a record of features already delivered.
+**Roadmap status.** Phase 9 is the next proposed milestone. Phases 9–11 remain open. Wait for the user to select the next phase before implementing it.
 
 ## Start here on the new Codex account
 
@@ -13,7 +13,7 @@
 
 ### Prompt to paste into the new Codex chat
 
-> Read AUTOPILOT_HANDOFF.md and README.md. Check that the existing Phase 8 work is present, including untracked files, and preserve it. Start with **Phase 8.9 only**. Reproduce the listed cases, fix confirmed problems, run the relevant tests and report what passed, what was simulated and anything still blocked. Keep the existing approval and privacy rules. Use synthetic data and simulated cloud responses unless I request a live test. Stop before Phase 9. Do not commit or push unless I ask.
+> Read AUTOPILOT_HANDOFF.md and README.md. Check that Phase 8.9 is present, including scripts/check_release.py and tests/test_release_check.py. Preserve local work and summarize the next proposed phase before making changes. Keep the existing approval and privacy rules. Use synthetic data and simulated cloud responses unless I request a live test. Do not commit or push unless I ask.
 
 ## What already works
 
@@ -28,16 +28,23 @@
 
 **Provider setup.** Auto defaults to Gemini first for questions and app planning, with review and local usage tracking enabled. Verify the available providers and local model on the current machine. Credentials and saved settings are machine-specific.
 
-**Last test baseline.** The production dashboard built successfully and 398 tests passed in one run with Ollama ready. Two Windows symlink tests were skipped for insufficient permissions. Two live foreground-window and screenshot tests were excluded. Gemini and OpenAI responses were simulated in this run.
+**Last test baseline.** The production dashboard built successfully and 409 tests passed with local Ollama, Chromium, MCP and an isolated Windows desktop. Two symlink tests were skipped for insufficient permissions. Two live foreground-window and screenshot tests were excluded. Gemini and OpenAI responses were simulated. The open PDF scenario used a synthetic document and a simulated Edge window list. LangGraph emitted one pending deprecation warning about its serialization defaults.
 
 ## Phase 8.9 — Finish provider reliability and handoff
 
 **Goal.** Make it clear which model will answer, what data it receives and what to do if it cannot respond.
 
-- [ ] **8.9.1 Check routing across real conversation patterns.** Test a new question, a follow-up, a PDF question, an app command and a live-data request in the same session. Compare the composer hint, approval preview and actual result. Fix misleading labels or lost context. Update any README examples that still imply Auto always answers locally.
-- [ ] **8.9.2 Check failure recovery.** Simulate missing keys, invalid credentials, timeouts, rate limits, an offline local model and a failed backup. Show a specific recovery action. A denial, explicit provider choice or invalid key must never trigger a second provider. A temporary failure in Auto may offer one backup with fresh approval.
-- [ ] **8.9.3 Verify privacy and usage.** Change privacy while a review is open, try a stale settings tab, pause tracking, clear counters and restart. Check that a blocked request stays blocked, unavailable counts stay unknown and usage records contain no message text or keys. Keep chat history separate.
-- [ ] **8.9.4 Establish a repeatable release check.** Build the dashboard, run the provider, browser and local model tests, then the wider suite. Check Ollama readiness before live local tests. Record any remaining failures and make a list of changed and untracked source files for review.
+- [x] **8.9.1 Routing.** Tested a general question, follow-up, PDF, app command and public quote in one session. Follow-ups retain the original question. The composer estimates common routes locally. Check the actual model in the review and result.
+- [x] **8.9.2 Recovery.** Tested missing and rejected keys, timeouts, rate limits, denials and backup failures. A disconnected manual choice stays selected. The user can open AI settings directly from the error.
+- [x] **8.9.3 Privacy and usage.** Tested stale settings, a policy change during approval, tracking controls, unknown counts and persistence. Clearing usage invalidates pending counters and preserves conversation history.
+- [x] **8.9.4 Release verification.** Follow the README release check. The script verifies both local models, builds the dashboard, runs the suite and prints the working tree for review.
+
+**Files for review at completion**
+
+- Backend changes in `autopilot_ai/` include `ai/providers.py`, `ai/runtime.py`, `ai/state.py`, `conversation.py` and `web/server.py`. The follow-up fix for open PDFs and general book overviews also touches `agent.py`, `intent.py`, `workflows.py` and `questions.py`.
+- Dashboard changes in `frontend/src/components/` include `AiModels.tsx`, `ApprovalCard.tsx`, `CommandFeed.tsx`, `InputBar.tsx` and `Layout.tsx`.
+- Updated `tests/test_ai.py`, `tests/test_dashboard.py`, `tests/test_provider_state.py`, `README.md` and this handoff.
+- New files to include when committing are `scripts/check_release.py` and `tests/test_release_check.py`.
 
 **Done when** “Explain LangGraph” identifies its answering model, “Give me an example” keeps the correct context, a document stays local under the selected policy and an unavailable model produces a useful next step without a silent retry.
 

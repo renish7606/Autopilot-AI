@@ -39,7 +39,7 @@ AutoPilot AI is a local-first Windows agent that performs bounded computer tasks
 
 Each task follows the same safety-oriented flow:
 
-1. Auto mode handles familiar tasks directly. General questions and named document summaries use a local model without granting it tools. More complex workflows can use LangGraph with Ollama.
+1. Auto mode handles familiar tasks directly. The dashboard uses your question preference for general chat and keeps document summaries local in Auto. The CLI uses local models. More complex workflows can use LangGraph with Ollama.
 2. Validate the plan and its arguments against the supported tools and policies.
 3. Request approval for operations that launch apps, change files, run higher-risk commands, or control the desktop.
 4. Execute the registered tool.
@@ -263,6 +263,18 @@ Open **Settings → AI models**. These controls persist in the local database ac
 - **8.7 · If unavailable** defaults to **Ask before switching**. After a temporary outage, timeout or rate limit, Auto can offer one other connected cloud model, or Ollama for questions. Each switch requires a new approval. Choose **Stop** to disable offers. Denials, rejected keys and manually selected models never trigger a backup request.
 - **8.8 · Model usage** shows dashboard generation and planning attempts by model for today or the last 7 or 30 UTC days. It includes failures, average request time and available token counts. A backup counts as a separate attempt. Key tests, direct tools and approval wait time are excluded. Tracking starts enabled. Turn off **Track usage locally** to pause it or use **Clear usage** to remove the counters. They contain no prompts, replies or API keys. Chat history is separate. Check the provider's billing page for charges.
 
+### Phase 8.9 provider reliability
+
+The hint under the composer estimates the route for common requests as you type. Drafts stay in your browser until you submit. The actual cloud review names the model and shows the outgoing text. For question follow-ups such as **Give me an example**, this can include the original question and the previous answer. Use **Keep context local** to handle those follow-ups with Ollama. **Forget context** clears the topic without deleting saved history.
+
+| Situation | What to do |
+| --- | --- |
+| A manually selected provider is disconnected | Choose **Open AI settings** to reconnect it, or choose **Auto** yourself. Changing the composer affects this chat. Change **Default for answers** for new chats. |
+| A key is rejected | Check or replace it in **Settings → AI models**. No backup request is made. |
+| A request times out or hits a rate limit | Check the service and quota. Auto can offer one backup for review. The first attempt may still count toward usage. |
+| Ollama is offline or a model is missing | Start Ollama from the dashboard and check the model status in Settings. Send the request again when ready. |
+| Privacy settings changed during review | Reopen Settings, verify the current policy and submit again. A stale review cannot authorize a new request. |
+
 ### App planning and follow-ups
 
 Use **Auto**, **Gemini** or **OpenAI** in the dashboard. Direct commands such as **Open Notepad** still use the local planner. For natural app tasks the dashboard previews the request, app name and allowed operations before sending anything to the chosen model. **Share once** permits planning only. Review the exact local action separately with **Allow once**. A model cannot select a process ID, execute a shell command, grant itself approval or change the target app.
@@ -319,7 +331,9 @@ For recognized cricket scores on Cricbuzz and ESPNcricinfo, Auto can retry an un
 
 #### More examples
 
-- **What is machine learning?** asks the local model directly. The model has no live data or access to your desktop during a chat answer.
+- **List open windows**, then **Can you summarize that open Atomic Habit PDF?** uses the PDF filename in the last verified window list, including a minimized Edge window. AutoPilot looks for a matching file in approved folders and summarizes verified text locally in Auto. It asks you to choose when the path is uncertain. A window title cannot provide the actual page text. For a browser-only PDF, attach a downloaded copy. This workflow reads the matching file on disk, so it cannot see unsaved annotations or the current browser page.
+- **Summarize Atomic Habits book** asks the general-question model for a book overview. It identifies the answer as general knowledge. To use a particular edition, supply the PDF instead.
+- **What is machine learning?** uses the general-question route in the dashboard. The model has no live data or access to your desktop during a chat answer.
 - **Read PDF Interview_Prep at Downloads** looks for Interview_Prep.pdf in an approved Downloads folder. **Summarize Interview_Prep.pdf** and **Summarize it** use a verified read. A preview remains available if the model is unavailable.
 - **Open https://example.com and summarize the page** uses the verified public page text. Scores are quoted from matching excerpts where available. A blocked site, an unreadable scorecard or outdated data can prevent a live answer.
 - **Open Amazon, search for laptops under ₹60,000, compare the top five and prepare an Excel sheet** uses public search snippets for amazon.in. The comparison covers matching advertised prices, without ranking product quality or confirming checkout prices. If five distinct product links have clear prices, AutoPilot can preview comparison.xlsx through the Excel tool. Otherwise it reports what it could confirm.
@@ -440,6 +454,19 @@ python -m autopilot_ai.cli --list-approved-apps
 ~~~
 
 ## Tests
+
+### Repeatable Windows release check
+
+After installing the project and frontend dependencies, install the Playwright browser and start Ollama with the chat and embedding models available. Run from the project root using the virtual environment.
+
+~~~powershell
+.\.venv\Scripts\python.exe -B scripts/check_release.py --check-models
+.\.venv\Scripts\python.exe -B scripts/check_release.py
+~~~
+
+The second command includes the readiness check, builds the dashboard and runs the suite with simulated Gemini and OpenAI traffic, a disposable Windows credential, local Ollama, MCP, Chromium and an isolated test desktop. It excludes the two tests that inspect or capture your active window. It reports failures and skipped tests, lists changed and untracked files after the build or tests, and returns a nonzero exit code if a required check fails. No models are downloaded automatically.
+
+### Individual checks
 
 Run the test suite from **D:\Agent**:
 
