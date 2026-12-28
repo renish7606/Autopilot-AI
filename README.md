@@ -32,8 +32,17 @@ Basic file tasks work without an API key or a running language model. For local 
 | Continue a search | `Read the second one` | Previous search results |
 | Summarize a PDF | `Summarize report.pdf` | Readable text and a model |
 | Inspect the desktop | `List open windows` | Windows connection |
+| Run a sequence | `Open Notepad, maximize it, then write the tables of 1 to 10 and do not save` | Windows connection with window controls |
 | Create a spreadsheet | `Create budget.xlsx with Item,Cost; Hosting,99 and save it to Desktop` | Microsoft Office connection and Excel write permission |
 | Inspect a repository | `Show Git status` | Local Git connection |
+
+### Review a multi-step task
+
+Open **MCP connections → Windows**, select **Focus, minimize, maximize or restore**, and enable the connection. Try the Notepad example above. The checklist shows all three steps before the first change. Choose **Allow once** for each step you want to run. **Deny** stops the remaining steps and keeps completed work.
+
+AutoPilot calculates the products locally, checks that the same blank tab is selected, then reads back the inserted text. It leaves the tab unsaved. For a literal draft, try `Open Notepad and type "Buy milk, bread and tea"`. A generated draft may also need a separate **Share once** decision.
+
+Sequences support up to six steps in one app, with an optional launch first, window adjustments, and one optional Notepad draft last. If a review disconnects after launch, type `retry` in the same chat. AutoPilot checks the window again and requests fresh approval. A restart clears the pending sequence.
 
 ### Create your first workbook
 
