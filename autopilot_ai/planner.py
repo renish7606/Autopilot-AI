@@ -507,6 +507,8 @@ def _request_ollama_plan(goal: str, schema: dict, system: str, timeout_seconds: 
 def request_ollama_chat(goal: str, system: str, timeout_seconds: float, *, schema: dict | None = None,
                         local_only: bool = False) -> str:
     """Perform a single bounded chat request with no tools attached."""
+    from .task_control import checkpoint
+    checkpoint()
     model = os.environ.get("AUTOPILOT_MODEL", "qwen2.5:0.5b")
     base_url = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
     payload = {

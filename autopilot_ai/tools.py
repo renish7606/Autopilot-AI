@@ -747,6 +747,8 @@ class ToolRegistry:
 
     def execute(self, name: str, arguments: dict[str, Any], *, approved_command: bool = False,
                 approved_mcp: bool = False) -> ToolResult:
+        from .task_control import checkpoint
+        checkpoint()
         if name in MCP_TOOLS:
             try:
                 output = mcp_runtime.manager.invoke(self._policy, name, arguments, approved=approved_mcp)

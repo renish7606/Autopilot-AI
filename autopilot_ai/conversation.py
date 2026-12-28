@@ -38,7 +38,7 @@ class ConversationSession:
         self._pending_goal: str | None = None
         self._selected_path: str | None = None
         self._retry_read: str | None = None
-        context = self.memory.get_context(self.session_id)
+        context = self.memory.get_context(self.session_id) if session_id is not None else {}
         names = context.get("window_pdfs", [])
         self._window_pdfs = tuple(
             name for name in names[:60] if isinstance(name, str) and window_pdf_name(name) == name
@@ -100,6 +100,10 @@ class ConversationSession:
         """Resolve a candidate reply, or process it as a new task."""
         return self.record(message, self._handle(message, run_task))
 
+    def run_routine(self, goal, run):
+        self._clear()
+        return self.record(goal, run())
+
     def record(self, message: str, report: dict[str, Any]) -> dict[str, Any]:
         """Record a completed turn without interpreting a permission decision as new input."""
         report["session_id"] = self.session_id
@@ -135,7 +139,7 @@ class ConversationSession:
         steps = report.get("steps")
         entries = steps if isinstance(steps, list) else ([report] if report.get("plan") else [])
         context = self._checkpoint()
-        if not entries:
+        if not entries or report.get("status") == "cancelled":
             self.memory.record_step(
                 self.session_id, goal, "conversation", str(report.get("status", "unknown")),
                 str(report.get("question", report.get("message", report.get("status", "Turn recorded.")))), report, context,

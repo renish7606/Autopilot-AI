@@ -20,6 +20,7 @@ from .intent import approved_folders_request, workspace_listing, office_save_req
 from .ai import tasks
 from . import app_windows
 from . import market, questions
+from . import task_control
 from .session_state import candidate_index
 from .planner import ClarificationRequired, ModelPlannerError, PlanningError, plan_goal_steps, plan_with_ollama, plan_with_ollama_steps
 from .policy import PathPolicy, PolicyError, command_risk
@@ -319,6 +320,7 @@ def execute_steps(
     if desktop_delay_seconds and any(step.tool_name != "inspect_active_window" for step in steps):
         return {"status": "error", "goal": goal, "message": "--delay-seconds can only be used with desktop inspection."}
     for index, step in enumerate(steps):
+        task_control.checkpoint()
         if step.tool_name not in registry.names:
             return {"status": "denied", "goal": goal, "message": "Plan selected a tool that is not registered."}
         if not resolved and step.tool_name == "search_files":
@@ -443,6 +445,7 @@ def execute_steps(
         except (TypeError, ValueError, OSError, RuntimeError) as exc:
             return {"status": "denied", "goal": goal, "message": f"Plan path rejected: {exc}"}
         if step.requires_approval and not approved:
+            task_control.checkpoint()
             approval_report = {
                 "status": "approval_required", "goal": goal, "planner": planner_used,
                 "plan": step.model_dump(), "approved_roots": [str(root) for root in policy.approved_roots],
@@ -528,6 +531,10 @@ def execute_steps(
         step_reports.append({"plan": step.model_dump(), "tool_result": result.model_dump(), "verification": verification.model_dump(), "attempts": len(attempt_history), "attempt_history": attempt_history})
         if result.status != "success" or not verification.passed:
             break
+        task_control.verified(step_reports[-1])
+        if step.tool_name in {"read_file_contents", "search_files", "list_directory",
+                              "search_web", "open_webpage", "semantic_search"}:
+            task_control.checkpoint()
     all_verified = len(step_reports) == len(steps) and all(
         report["tool_result"]["status"] == "success" and report["verification"]["passed"]
         for report in step_reports

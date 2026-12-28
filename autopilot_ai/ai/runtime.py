@@ -8,6 +8,7 @@ import sqlite3
 from typing import Callable
 
 from ..planner import ModelPlannerError, request_ollama_chat
+from ..task_control import checkpoint
 from . import credentials, providers
 from .providers import ProviderError
 from .state import Preferences, ProviderState
@@ -104,6 +105,7 @@ def generate(prompt, system, timeout, *, schema=None, cloud_plan=False):
         choice.reason, choice.fallback = reason, ""
     failure = ""
     for provider in routes:
+        checkpoint()
         local = provider == "ollama"
         if local:
             if cloud_plan:
@@ -133,6 +135,7 @@ def generate(prompt, system, timeout, *, schema=None, cloud_plan=False):
             if not entry or entry["revision"] != revision or entry["model"] != model:
                 raise ProviderError("AI settings changed during review. Please ask again.")
         try:
+            checkpoint()
             with state.measure(provider, model, policy) if state else nullcontext():
                 if local:
                     answer = request_ollama_chat(prompt, system, timeout, schema=schema, local_only=True)
@@ -155,5 +158,6 @@ def generate(prompt, system, timeout, *, schema=None, cloud_plan=False):
                 del entry
         if choice:
             choice.used_provider, choice.used_model = provider, model
+        checkpoint()
         return answer
     raise ProviderError(failure or "No eligible AI model is available.")

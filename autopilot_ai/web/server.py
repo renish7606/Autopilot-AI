@@ -32,15 +32,31 @@ from autopilot_ai.connectors import manager as mcp_runtime
 from autopilot_ai.connectors.catalog import SERVERS
 from autopilot_ai.connectors.manager import Settings
 from autopilot_ai.policy import PathPolicy
-from autopilot_ai import questions
+from autopilot_ai import questions, routines, task_control
 from autopilot_ai.ai import credentials, providers, runtime
+
+
+def _expire_reviews():
+    now = time.monotonic()
+    for key, pending in list(_pending_approvals.items()):
+        if pending["expires"] <= now:
+            _pending_approvals.pop(key, None)
+
+
+async def _cleanup_reviews():
+    while True:
+        await asyncio.sleep(30)
+        _expire_reviews()
 
 
 @asynccontextmanager
 async def _lifespan(app):
+    cleanup = asyncio.create_task(_cleanup_reviews())
     try:
         yield
     finally:
+        cleanup.cancel()
+        await asyncio.gather(cleanup, return_exceptions=True)
         await asyncio.to_thread(mcp_runtime.manager.close)
 
 
@@ -56,6 +72,8 @@ DEFAULT_WORKSPACE = Path(__file__).resolve().parents[2] / "workspace"
 _sessions: dict[str, ConversationSession] = {}
 _pending_approvals: dict[str, dict[str, Any]] = {}
 _active_sessions: set[str] = set()
+_running: dict[str, task_control.Control] = {}
+_MAX_TASKS = 4
 _cloud_reviews = BoundedSemaphore(3)
 _memory = TaskMemory()
 _ALLOWED_ORIGINS = frozenset({
@@ -98,7 +116,7 @@ async def agent_ws(ws: WebSocket) -> None:
             message_type = message.get("type")
             if message_type == "run_goal":
                 await _handle_run_goal(ws, message)
-            elif message_type in ("approve", "deny"):
+            elif message_type in ("approve", "deny", "pause", "resume"):
                 await _handle_approval(ws, message)
             else:
                 await _send_event(ws, "error", message="Unsupported WebSocket message type.")
@@ -112,6 +130,30 @@ async def agent_ws(ws: WebSocket) -> None:
 
 class SharingDeclined(providers.ProviderError):
     pass
+
+
+@asynccontextmanager
+async def _running_task(ws, session, goal):
+    sid = session.session_id
+    control = task_control.Control()
+    _running[sid] = control
+    _active_sessions.add(sid)
+    token = task_control.current.set(control)
+    try:
+        yield
+    except task_control.Stopped:
+        _pending_approvals.pop(sid, None)
+        report = {"goal":goal, "status":"cancelled", "steps":control.verified,
+                  "message":"Stopped before the next step. Completed actions were kept."}
+        if not control.verified:
+            report.pop("steps")
+        await asyncio.to_thread(session.record, goal, report)
+        await _send_step_events(ws, report)
+        await _send_event(ws, "task_failed", report=report)
+    finally:
+        task_control.current.reset(token)
+        _running.pop(sid, None)
+        _active_sessions.discard(sid)
 
 
 async def _review_cloud(ws, session_id, provider, model, prompt, system):
@@ -162,7 +204,18 @@ async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
         finally:
             _cloud_reviews.release()
 
-    goal = _validate_goal(message.get("goal"))
+    prepared = None
+    if "routine" in message:
+        if (ws.headers.get("origin") not in _ALLOWED_ORIGINS or provider != "ollama"
+                or any(k in message for k in ("workspace","document_text"))):
+            await _send_event(ws, "error", message="Run routines locally from the dashboard.")
+            return
+        try:
+            prepared = await asyncio.to_thread(_memory.routines.prepare, message["routine"])
+        except ValueError as exc:
+            await _send_event(ws, "error", message=str(exc))
+            return
+    goal = prepared[0] if prepared else _validate_goal(message.get("goal"))
     if not goal:
         await _send_event(ws, "error", message="A non-empty goal of at most 2000 characters is required.")
         return
@@ -181,6 +234,9 @@ async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
         await _send_event(ws, "error", message="Attach up to 6,000 characters of document text.")
         return
     try:
+        if len(_active_sessions) >= _MAX_TASKS:
+            await _send_event(ws, "error", message="Four tasks are running. Wait for one to finish before retrying.")
+            return
         workspace = _resolve_workspace(message.get("workspace"))
         session = _get_or_create_session(message.get("session_id"))
     except (ValueError, OSError) as exc:
@@ -191,29 +247,13 @@ async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
     if session_id in _active_sessions:
         await _send_event(ws, "error", message="This session already has a task running.", session_id=session_id)
         return
-    _active_sessions.add(session_id)
     _pending_approvals.pop(session_id, None)
     try:
-        await _send_event(ws, "session_created", session_id=session_id)
-        with runtime.selected(provider, confirm, _memory.ai):
-            if excerpt is not None and not word_target(goal):
-                # Browser attachments are data only. Never route their content into a tool planner.
-                await _send_event(ws, "task_started", goal=goal, session_id=session_id)
-                await _send_event(ws, "planning", planner="document")
-                report = await asyncio.to_thread(questions.question_list, excerpt, goal)
-                if report is None:
-                    answer = await asyncio.to_thread(questions.ask, *questions.document_prompt(excerpt, goal))
-                    report = {"status": "answered" if answer else "error", "message": answer or questions.MODEL_HELP,
-                              "answer": answer}
-                if report["status"] == "completed":
-                    report["status"] = "answered"
-                report.update(goal=goal, planner="document")
-                await asyncio.to_thread(session.record, goal, report)
-                await _send_event(ws, "task_failed" if report["status"] == "error" else "task_completed", report=report)
-                return
-            await _run_and_report(ws, session, goal, workspace, planner, False)
+        async with _running_task(ws, session, goal):
+            await _send_event(ws, "session_created", session_id=session_id)
+            with runtime.selected(provider, confirm, _memory.ai):
+                await _dispatch_turn(ws, session, goal, workspace, planner, excerpt, prepared)
     except (providers.ProviderError, WebSocketDisconnect) as exc:
-        # Discard unrecorded in-memory edits on cancellation. Saved context survives.
         _sessions.pop(session_id, None)
         if isinstance(exc, WebSocketDisconnect):
             raise
@@ -221,8 +261,26 @@ async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
             await _send_event(ws, "approval_denied", session_id=session_id, message=str(exc))
         else:
             await _send_event(ws, "error", message=str(exc), session_id=session_id, recovery="ai_settings")
-    finally:
-        _active_sessions.discard(session_id)
+
+
+async def _dispatch_turn(ws, session, goal, workspace, planner, excerpt, prepared):
+    session_id = session.session_id
+    if excerpt is not None and not word_target(goal):
+        # Browser attachments are data only. Never route their content into a tool planner.
+        await _send_event(ws, "task_started", goal=goal, session_id=session_id)
+        await _send_event(ws, "planning", planner="document")
+        report = await asyncio.to_thread(questions.question_list, excerpt, goal)
+        if report is None:
+            answer = await asyncio.to_thread(questions.ask, *questions.document_prompt(excerpt, goal))
+            report = {"status": "answered" if answer else "error", "message": answer or questions.MODEL_HELP,
+                      "answer": answer}
+        if report["status"] == "completed":
+            report["status"] = "answered"
+        report.update(goal=goal, planner="document")
+        await asyncio.to_thread(session.record, goal, report)
+        await _send_event(ws, "task_failed" if report["status"] == "error" else "task_completed", report=report)
+        return
+    await _run_and_report(ws, session, goal, workspace, planner, False, prepared=prepared)
 
 
 async def _handle_approval(ws: WebSocket, message: dict[str, Any]) -> None:
@@ -232,6 +290,10 @@ async def _handle_approval(ws: WebSocket, message: dict[str, Any]) -> None:
             or session_id in _active_sessions or session_id not in _sessions):
         await _send_event(ws, "error", message="No matching operation is awaiting approval.")
         return
+    if message["type"] == "approve" and len(_active_sessions) >= _MAX_TASKS:
+        await _send_event(ws, "error", message="Too many active tasks. Request a fresh preview later.")
+        _pending_approvals.pop(session_id, None)
+        return
     # Consume before the first await to prevent races or replay, including on failure.
     del _pending_approvals[session_id]
     if message["type"] == "deny":
@@ -240,19 +302,29 @@ async def _handle_approval(ws: WebSocket, message: dict[str, Any]) -> None:
     if time.monotonic() >= pending["expires"]:
         await _send_event(ws, "error", message="Approval expired. Request a fresh preview.")
         return
+    if message["type"] in ("pause", "resume"):
+        pause = message["type"] == "pause"
+        if pause == pending.get("paused", False):
+            await _send_event(ws, "error", message="Review state changed. Request a fresh preview.")
+            return
+        pending.update(paused=pause, id=str(uuid.uuid4()))
+        _pending_approvals[session_id] = pending
+        await _show_review(ws, session_id, pending)
+        return
+    if pending.get("paused"):
+        await _send_event(ws, "error", message="This review was paused. Request a fresh preview.")
+        return
     remember = message.get("remember_app", False)
     if not isinstance(remember, bool):
         await _send_event(ws, "error", message="Invalid permission choice.")
         return
-    _active_sessions.add(session_id)
     try:
         workspace = _resolve_workspace(pending["workspace"])
-        await _run_and_report(ws, _sessions[session_id], pending["goal"], workspace,
-                              pending["planner"], remember, pending["preview"])
+        async with _running_task(ws, _sessions[session_id], pending["goal"]):
+            await _run_and_report(ws, _sessions[session_id], pending["goal"], workspace,
+                                  pending["planner"], remember, pending["preview"])
     except (ValueError, OSError) as exc:
         await _send_event(ws, "error", message=f"Could not resume the operation. {exc}")
-    finally:
-        _active_sessions.discard(session_id)
 
 
 async def _run_and_report(
@@ -263,6 +335,7 @@ async def _run_and_report(
     planner: str,
     remember_app: bool,
     preview: dict[str, Any] | None = None,
+    prepared=None,
 ) -> None:
     session_id = session.session_id
     await _send_event(ws, "task_started", goal=goal, session_id=session_id)
@@ -304,14 +377,17 @@ async def _run_and_report(
                 return resume_preview(preview, workspace, approved_dirs, remember_app=remember_app)
             return run_goal(task_goal, workspace, planner=planner, approved_dirs=approved_dirs)
 
-        if preview is None:
+        if prepared is not None:
+            report = await asyncio.to_thread(session.run_routine, goal,
+                lambda: routines.run(prepared,workspace,load_approved_dirs()))
+        elif preview is None:
             report = await asyncio.to_thread(session.handle, goal, run_task)
         else:
             report = await asyncio.to_thread(run_task, goal)
             if preview.get("provider") and preview.get("model"):
                 report.update({key:preview[key] for key in ("provider","model","route_reason","fallback") if key in preview})
             await asyncio.to_thread(session.record, goal, report)
-    except (providers.ProviderError, WebSocketDisconnect):
+    except (providers.ProviderError, WebSocketDisconnect, task_control.Stopped):
         raise
     except Exception as exc:
         _pending_approvals.pop(session_id, None)
@@ -326,18 +402,7 @@ async def _run_and_report(
             "id": identifier, "expires": time.monotonic() + 300, "owner": ws,
             "goal": goal, "workspace": str(workspace), "planner": planner, "preview": report,
         }
-        plan = report["plan"]
-        await _send_event(
-            ws, "approval_required", goal=goal, plan=plan, approval_id=identifier,
-            **{key: report[key] for key in ("provider", "model", "route_reason", "fallback") if key in report},
-            workspace=str(workspace), resolved_path=report.get("resolved_path"),
-            resolved_source=report.get("resolved_source"),
-            planned_actions=report.get("planned_actions", []),
-            can_remember_app=(plan["tool_name"] == "launch_app" and not plan["arguments"].get("arguments")
-                              and report["planner"] not in {"langgraph_react", "app_task"}),
-            message=report.get("message", "Review this operation.") + " The request expires in five minutes.",
-            session_id=session_id,
-        )
+        await _show_review(ws, session_id, _pending_approvals[session_id])
     elif status == "clarification_required":
         _pending_approvals.pop(session_id, None)
         await _send_event(
@@ -354,6 +419,25 @@ async def _run_and_report(
     else:
         _pending_approvals.pop(session_id, None)
         await _send_event(ws, "task_failed", report=_serialize(report))
+
+
+async def _show_review(ws, session_id, pending):
+    report = pending["preview"]
+    plan = report["plan"]
+    remaining = [s.get("description") or s.get("tool_name") for s in report.get("remaining_steps", [])]
+    if report.get("notepad_draft"):
+        remaining.append("Review the Notepad draft")
+    await _send_event(
+        ws, "approval_required", goal=pending["goal"], plan=plan, approval_id=pending["id"],
+        **{key: report[key] for key in ("provider","model","route_reason","fallback") if key in report},
+        workspace=None if report.get("office_destination") else pending["workspace"],
+        resolved_path=report.get("resolved_path"),
+        resolved_source=report.get("resolved_source"), paused=pending.get("paused", False),
+        remaining=remaining, planned_actions=report.get("planned_actions", []),
+        can_remember_app=(plan["tool_name"]=="launch_app" and not plan["arguments"].get("arguments")
+                          and report["planner"] not in {"langgraph_react", "app_task"}),
+        message=report.get("message", "Review this operation.") + " Review expires five minutes after the first preview.",
+        session_id=session_id)
 
 
 async def _send_step_events(ws: WebSocket, report: dict[str, Any]) -> None:
@@ -471,9 +555,9 @@ def start_ollama(request: Request) -> dict:
     return get_status()
 
 
-async def _ai_payload(request: Request):
+async def _ai_payload(request: Request, header="x-autopilot-ai"):
     # Parse manually: framework validation errors can echo credential-bearing inputs.
-    if request.headers.get("origin") not in _ALLOWED_ORIGINS or request.headers.get("x-autopilot-ai") != "1":
+    if request.headers.get("origin") not in _ALLOWED_ORIGINS or request.headers.get(header) != "1":
         raise HTTPException(403, "Use Settings in the local dashboard.")
     raw = bytearray()
     try:
@@ -486,7 +570,70 @@ async def _ai_payload(request: Request):
             raise ValueError
         return data
     except (ValueError, RecursionError):
-        raise HTTPException(400, "Invalid AI settings request.") from None
+        raise HTTPException(400, "Invalid dashboard request.") from None
+
+
+@app.post("/api/routines")
+async def manage_routines(request: Request):
+    data = await _ai_payload(request, "x-autopilot-action")
+    op, sid = data.get("operation"), data.get("session")
+    if sid is not None and not isinstance(sid, str):
+        raise HTTPException(400, "Invalid conversation.")
+    store = _memory.routines
+    try:
+        if op=="save" and set(data)=={"operation","session","source","name"} and sid:
+            await asyncio.to_thread(store.save, sid, data["source"], data["name"])
+        elif op=="remove" and set(data)=={"operation","session","id"} and isinstance(data["id"],str):
+            await asyncio.to_thread(store.remove, data["id"])
+        elif op!="list" or set(data)-{"operation","session"}:
+            raise ValueError("Invalid routine request.")
+        return {"saved":await asyncio.to_thread(store.list), "available":await asyncio.to_thread(store.available,sid)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@app.post("/api/sessions/{session_id}/manage")
+async def manage_session(session_id: str, request: Request):
+    data = await _ai_payload(request, "x-autopilot-action")
+    op = data.get("operation")
+    if op=="stop":
+        control = _running.get(session_id)
+        if not control or data.get("control_id")!=control.id:
+            raise HTTPException(409, "This task has already finished.")
+        control.stop.set()
+        return {"stopping":True}
+    if op not in ("forget","clear") or data!={"operation":op,"confirm":True} or data["confirm"] is not True:
+        raise HTTPException(400, "Confirm the conversation action first.")
+    _expire_reviews()
+    if session_id in _active_sessions or session_id in _pending_approvals:
+        raise HTTPException(409, "Finish the current task or dismiss its review first.")
+    _active_sessions.add(session_id)
+    try:
+        await asyncio.to_thread(_memory.clear_session,session_id,history=op=="clear")
+        _sessions.pop(session_id,None)
+    finally:
+        _active_sessions.discard(session_id)
+    return {"completed":True}
+
+
+@app.post("/api/ai/overview")
+async def ai_overview(request: Request):
+    await _ai_payload(request)
+    def overview():
+        profiles = {}
+        for name in providers.NAMES:
+            try:
+                profiles[name] = credentials.describe(name)
+            except providers.ProviderError:
+                continue
+        return {"profiles":profiles, "preferences":_memory.ai.preferences()}
+    return await asyncio.to_thread(overview)
+
+
+@app.get("/api/readiness")
+def readiness():
+    from autopilot_ai.readiness import checks
+    return {"checks":checks(DEFAULT_WORKSPACE.parent, DEFAULT_WORKSPACE)}
 
 
 @app.post("/api/ai/preferences")
@@ -702,6 +849,7 @@ def _validate_goal(value: Any) -> str | None:
 def _cache_session(session: ConversationSession) -> ConversationSession:
     # Inactive file selections are recoverable from SQLite. Active tasks and
     # pending approvals must keep their original session until they finish.
+    _expire_reviews()
     for key in list(_sessions):
         if len(_sessions) < 64:
             break
@@ -750,6 +898,8 @@ def _resolve_workspace(value: Any) -> Path:
 
 
 async def _send_event(ws: WebSocket, event: str, **payload: Any) -> None:
+    if event=="task_started" and (control := task_control.current.get()):
+        payload["control_id"] = control.id
     await ws.send_text(json.dumps({"event": event, **payload}, ensure_ascii=False, default=str))
 
 

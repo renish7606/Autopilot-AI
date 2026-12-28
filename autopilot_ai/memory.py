@@ -11,6 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from .ai.state import ProviderState
+from .routines import Routines
 
 
 DEFAULT_MEMORY_PATH = Path(__file__).resolve().parents[1] / "data" / "autopilot_memory.db"
@@ -53,10 +54,24 @@ class TaskMemory:
                 );
                 CREATE INDEX IF NOT EXISTS task_history_session_id_id
                     ON task_history(session_id, id DESC);
+                CREATE TABLE IF NOT EXISTS routines (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    kind TEXT NOT NULL
+                );
                 """
             )
 
         self.ai = ProviderState(self._connect)
+        self.routines = Routines(self)
+
+    def clear_session(self, session_id: str, *, history: bool):
+        """Forget selected context or remove this chat in a single transaction."""
+        with self._connect() as db:
+            db.execute("DELETE FROM session_context WHERE session_id=?", (session_id,))
+            if history:
+                db.execute("DELETE FROM task_history WHERE session_id=?", (session_id,))
+                db.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
