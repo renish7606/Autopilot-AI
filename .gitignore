@@ -16,3 +16,6 @@ frontend/node_modules/
 frontend/dist/
 frontend/tsconfig.tsbuildinfo
 down/npm-cache/
+
+# Local development handoff
+/AUTOPILOT_HANDOFF.md
