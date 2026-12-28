@@ -32,7 +32,7 @@ from autopilot_ai.connectors import manager as mcp_runtime
 from autopilot_ai.connectors.catalog import SERVERS
 from autopilot_ai.connectors.manager import Settings
 from autopilot_ai.policy import PathPolicy
-from autopilot_ai import questions, routines, task_control
+from autopilot_ai import app_sequence, questions, routines, task_control
 from autopilot_ai.ai import credentials, providers, runtime
 
 
@@ -126,6 +126,8 @@ async def agent_ws(ws: WebSocket) -> None:
         for key, value in list(_pending_approvals.items()):
             if value["owner"] is ws:
                 _pending_approvals.pop(key, None)
+                if key in _sessions:
+                    _sessions[key].interrupted(value["preview"])
 
 
 class SharingDeclined(providers.ProviderError):
@@ -145,6 +147,8 @@ async def _running_task(ws, session, goal):
         _pending_approvals.pop(sid, None)
         report = {"goal":goal, "status":"cancelled", "steps":control.verified,
                   "message":"Stopped before the next step. Completed actions were kept."}
+        if control.progress:
+            report["progress"] = control.progress
         if not control.verified:
             report.pop("steps")
         await asyncio.to_thread(session.record, goal, report)
@@ -297,7 +301,9 @@ async def _handle_approval(ws: WebSocket, message: dict[str, Any]) -> None:
     # Consume before the first await to prevent races or replay, including on failure.
     del _pending_approvals[session_id]
     if message["type"] == "deny":
-        await _send_event(ws, "approval_denied", session_id=session_id, message="Approval declined.")
+        state = pending["preview"].get("_sequence")
+        await _send_event(ws, "approval_denied", session_id=session_id, message="Approval declined.",
+                          progress=app_sequence.progress(state, "cancelled") if state else [])
         return
     if time.monotonic() >= pending["expires"]:
         await _send_event(ws, "error", message="Approval expired. Request a fresh preview.")
@@ -338,7 +344,11 @@ async def _run_and_report(
     prepared=None,
 ) -> None:
     session_id = session.session_id
-    await _send_event(ws, "task_started", goal=goal, session_id=session_id)
+    state = (preview or {}).get("_sequence")
+    if state and (control := task_control.current.get()):
+        control.progress = app_sequence.progress(state, "cancelled")
+    await _send_event(ws, "task_started", goal=goal, session_id=session_id,
+                      progress=app_sequence.progress(state, "running") if state else [])
     await _send_event(ws, "planning", planner=planner)
 
     normalized_goal = goal.strip().casefold().rstrip("?.")
@@ -434,6 +444,7 @@ async def _show_review(ws, session_id, pending):
         resolved_path=report.get("resolved_path"),
         resolved_source=report.get("resolved_source"), paused=pending.get("paused", False),
         remaining=remaining, planned_actions=report.get("planned_actions", []),
+        progress=report.get("progress", []),
         can_remember_app=(plan["tool_name"]=="launch_app" and not plan["arguments"].get("arguments")
                           and report["planner"] not in {"langgraph_react", "app_task"}),
         message=report.get("message", "Review this operation.") + " Review expires five minutes after the first preview.",

@@ -9,7 +9,7 @@ from .ai import tasks
 from .connectors.catalog import CLOUD, TOOLS, cloud_intent
 from .memory import TaskMemory
 from .intent import FolderChoice, TaskRequest, WordDraft, answer_followup, discover, document_followup, word_target
-from .intent import open_pdf_summary, window_pdf_name
+from .intent import ResumeSequence, open_pdf_summary, window_pdf_name
 from .intent import approved_folders_request, workspace_listing, office_save_request
 from .questions import MODEL_HELP, ask, document_prompt, question_list
 from .session_state import SessionState
@@ -38,6 +38,7 @@ class ConversationSession:
         self._pending_goal: str | None = None
         self._selected_path: str | None = None
         self._retry_read: str | None = None
+        self._retry_sequence = None
         context = self.memory.get_context(self.session_id) if session_id is not None else {}
         names = context.get("window_pdfs", [])
         self._window_pdfs = tuple(
@@ -106,6 +107,7 @@ class ConversationSession:
 
     def record(self, message: str, report: dict[str, Any]) -> dict[str, Any]:
         """Record a completed turn without interpreting a permission decision as new input."""
+        self._retry_sequence = report.pop("_retry_sequence", None)
         report["session_id"] = self.session_id
         label(report)
         if (report.get("status") in {"completed", "partially_completed", "approval_required"}
@@ -124,8 +126,14 @@ class ConversationSession:
             elif "general_answer" not in report:
                 self._original_question = message[:2000]
         self._market = report.get("market_context")
-        self._record_turn(message, report)
+        self._record_turn(message, {k: v for k, v in report.items() if k != "_sequence"})
         return report
+
+    def interrupted(self, preview):
+        """Keep only an in-memory continuation, never the old approval or a launch."""
+        state = preview.get("_sequence")
+        if state and state["ref"] and state["actions"][state["index"]] != "launch":
+            self._retry_sequence = state
 
     def _record_turn(self, message: str, report: dict[str, Any]) -> None:
         goal = str(report.get("goal", message))
@@ -204,6 +212,12 @@ class ConversationSession:
     def _handle(self, message: str, run_task: TaskRunner) -> dict[str, Any]:
         text = message.strip().rstrip(".!?").strip()
         normalized = text.casefold()
+        retry, self._retry_sequence = self._retry_sequence, None
+        if retry and normalized in {"retry", "try again", "resume", "continue"}:
+            return run_task(ResumeSequence(retry["goal"], retry))
+        if chain := tasks.sequence(message, self._app):
+            self._clear()
+            return self._new_task(message, run_task, chain)
         if approved_folders_request(message):
             return run_task(message)
         if self._pending_kind == "office_destination":

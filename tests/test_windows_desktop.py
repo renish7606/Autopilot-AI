@@ -139,6 +139,33 @@ def exercise(desktop, root):
             assert report["status"] == "completed", report
             if action.startswith(("Check", "Uncheck")):
                 assert bool(win32gui.SendMessage(handles[1], con.BM_GETCHECK, 0, 0)) == action.startswith("Check")
+        # Exercise the whole chain with a disposable window and a real MCP child.
+        # Substitute only the launch and application identity on this private desktop.
+        from autopilot_ai.contracts import Verification
+        from autopilot_ai.connectors import windows
+        win32gui.ShowWindow(handles[0], con.SW_RESTORE)
+        win32gui.SetWindowText(handles[3], "")
+        launched = {"app_name": "notepad", "pid": os.getpid(), "executable_path": sys.executable,
+                    "window_ref": {"name": "notepad", "pid": os.getpid(), "handle": handles[0],
+                                   "created": target["created"]}}
+        with (patch("autopilot_ai.tools._launch_app", return_value=launched) as launch,
+              patch("autopilot_ai.agent.verify_app_launch", return_value=Verification(passed=True, summary="fixture")),
+              patch.object(app_windows, "_trusted_notepad", return_value=True),
+              patch.object(app_windows, "_notepads", side_effect=lambda: windows.windows(desktop))):
+            result = run_goal("Open Notepad, maximize it, then write the tables of 1 to 10 and do not save", root)
+            for tool in ("launch_app", "mcp_windows_state", "notepad_insert"):
+                assert result["status"] == "approval_required" and result["plan"]["tool_name"] == tool, result
+                assert not app_windows._send(handles[3], con.WM_GETTEXTLENGTH)
+                result = resume_preview(result, root, [])
+            launch.assert_called_once()
+            assert result["status"] == "completed" and result["verification"]["passed"], result
+            assert windows.windows(desktop)[0]["state"] == "maximized"
+            assert result["tool_result"]["output"]["saved"] is False
+            for handle, expected in [(handles[3], multiplication("tables 1 to 10")), (handles[2], content)]:
+                buffer = win32gui.PyMakeBuffer((len(expected) * 2 + 1) * 2)
+                copied = win32gui.SendMessage(handle, con.WM_GETTEXT, len(expected) * 2 + 1, buffer)
+                actual = bytes(buffer)[:copied * 2].decode("utf-16-le")
+                assert actual.replace("\r\n", "\n").replace("\r", "\n") == expected, repr(actual[:60])
     finally:
         manager.close()
         win32gui.PostMessage(handles[0], con.WM_CLOSE, 0, 0)

@@ -14,7 +14,7 @@ from .connectors.verification import verify_mcp
 from .connectors.windows import WindowChoices
 from .scopes import AmbiguousReadFile, AmbiguousSearchScope, _resolve_read_scope, _resolve_search_scope
 from .routing import route_request
-from .intent import AppRequest, FolderChoice, TaskRequest, WordDraft, discover, informal_command
+from .intent import AppRequest, FolderChoice, ResumeSequence, TaskRequest, WordDraft, discover, informal_command
 from .intent import OpenPdfSummary, open_pdf_summary, book_summary
 from .intent import approved_folders_request, workspace_listing, office_save_request
 from .ai import tasks
@@ -58,6 +58,14 @@ def run_goal(
         from .workflows import preview_word
         return preview_word(request, policy, registry)
     auto = planner == "auto" and not desktop_delay_seconds
+    if isinstance(request, ResumeSequence):
+        from .app_sequence import review
+        return review(request.state, policy, registry, retry=True)
+    if not desktop_delay_seconds:
+        chain = request if isinstance(request, AppRequest) else tasks.sequence(goal) if isinstance(request, str) else None
+        if chain and chain.operation == "sequence":
+            from .app_sequence import start
+            return start(chain, policy, registry)
     if isinstance(request, str) and not desktop_delay_seconds:
         if approved_folders_request(goal):
             return {"goal": goal, "status": "completed",
@@ -507,7 +515,7 @@ def execute_steps(
         for attempt in range(1, MAX_ATTEMPTS + 1):
             before = None
             if step.tool_name == "launch_app" and step.arguments["app_name"].casefold() in {"notepad", "notepad.exe"}:
-                before = app_windows.notepad_snapshot()
+                before = app_windows.notepad_snapshot(include_tabs=planner_used == "app_task" and inspection_only)
             if step.tool_name in MCP_TOOLS:
                 result = registry.execute(step.tool_name, step.arguments, approved_mcp=approved)
             elif step.tool_name == "run_command" and step.requires_approval:

@@ -15,6 +15,7 @@ class Control:
     id: str = field(default_factory=lambda: str(uuid4()))
     stop: Event = field(default_factory=Event)
     verified: list = field(default_factory=list)
+    progress: list = field(default_factory=list)
 
 
 current: ContextVar[Control | None] = ContextVar("dashboard_control", default=None)

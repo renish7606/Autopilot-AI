@@ -20,7 +20,7 @@ _WINDOW = {
     "restore": r"restore|bring .{1,40} back",
     "focus": r"focus|switch to|go back to|bring .{1,40} to (?:the )?front",
 }
-_NO_SAVE = re.compile(r"\b(?:(?:do not|don['’]?t|never) save|without saving|leave (?:it )?unsaved)\b")
+_NO_SAVE = re.compile(r"\b(?:(?:(?:do not|don['’]?t|never) save|without saving)(?: it| the file)?|leave (?:it )?unsaved)\b")
 _RANGE = re.compile(r"\b(\d{1,3})\s*(?:to|through|[-–])\s*(\d{1,3})\b")
 _SYSTEM = (
     "Plan one requested desktop task. Use only the named application and permitted actions. "
@@ -42,8 +42,83 @@ class DraftProposal(Proposal):
     content: str
 
 
+_CLAUSE = re.compile(r"\s*(?:[,;]|\.(?=\s)|\b(?:and then|then|after that|and|next|finally|but)\b|&)\s*", re.I)
+_LITERAL = re.compile(r'''"[^"]*"|“[^”]*”|(?<!\w)'[^']*'(?!\w)''')
+_TARGET = r"(?:(?:the|my|a|an|that|this) )?(?:(?:new|blank|open|windows|google|microsoft) )*(?:" + _NAME.pattern + r"|it|window|app)(?: window| app)?"
+
+
+def sequence(goal, previous=None):
+    """Parse the entire chain or decline it. A quoted payload is never a command."""
+    literals = []
+
+    def protect(match):
+        literals.append(match[0][1:-1])
+        return f"\x00{len(literals)-1}\x00"
+
+    if "\x00" in goal:
+        return None
+    text = " ".join(_LITERAL.sub(protect, goal).strip(" .?!").split())
+    text = re.sub(r"^(?:(?:hey|bro|please|kindly|can you|could you|would you|i want you to)[, ]+)+", "", text, flags=re.I)
+    window = "|".join(_WINDOW.values())
+    if not re.match(rf"^(?:{_START}|{window}|{_WRITE})\b", text, re.I):
+        return None
+    names = {name.casefold() for name in _NAME.findall(text)}
+    if not names and not _REFERENCE.search(text.casefold()):
+        return None
+    if not re.search(rf"\b(?:{window}|{_START})\b", text, re.I):
+        return None
+    # Accept omitted punctuation between a complete target and another imperative.
+    text = re.sub(rf"\b({_NAME.pattern}|it|window) +(?=(?:{window}|{_WRITE})\b)", r"\1, ", text, flags=re.I)
+    parts = [p for p in _CLAUSE.split(text) if p]
+    if len(parts) < 2:
+        return None
+    # Keep file commands, URLs and literal MCP shortcuts on their own paths.
+    if re.match(rf"^{_START} (?:\x00|https?://|.*\.\w+\b)", parts[0], re.I):
+        return None
+    app = next(iter(names), (previous or {}).get("name", ""))
+
+    def clarify(question):
+        return AppRequest(goal, "", "sequence", question=question)
+
+    if len(names) > 1 or app not in APPS:
+        return clarify("Which one application should I use for these steps? Name it in this chat.")
+    actions = []
+    draft = ""
+    for part in parts:
+        clause = re.sub(r"^(?:please|kindly) ", "", part, flags=re.I)
+        clause = re.sub(r" (?:please|for me)$", "", clause, flags=re.I)
+        if _NO_SAVE.fullmatch(clause.casefold()):
+            continue
+        clause = re.sub(rf" {_NO_SAVE.pattern}$", "", clause, flags=re.I)
+        lower = clause.casefold()
+        if re.fullmatch(rf"{_START} {_TARGET}", lower) and _NAME.search(lower):
+            actions.append("launch")
+            continue
+        change = next((action for action, pattern in _WINDOW.items()
+                       if re.fullmatch(rf"(?:{pattern})(?: {_TARGET})?", lower)), None)
+        if change:
+            actions.append(change)
+            continue
+        if (re.match(rf"^{_WRITE} .+", lower) and app == "notepad"
+                and not re.search(r"\b(save|saving|send|delete|close|execute|run|upload|download|overwrite|replace|install)\b", lower)):
+            actions.append("write")
+            draft = re.sub(r"\x00(\d+)\x00", lambda m: '"' + literals[int(m[1])] + '"', clause)
+            continue
+        if re.search(r"\b(?:save|saving|close)\b", lower):
+            return clarify("I can't save or close a Notepad tab in this workflow. Should I leave the draft unsaved instead?")
+        return clarify("I can open one app, adjust its window and write in a blank Notepad tab. Which of those steps should I keep?")
+    if len(actions) < 2:
+        return None
+    if len(actions) > 6 or "launch" in actions[1:] or "write" in actions[:-1]:
+        return clarify("Can you put the launch first, window adjustments next and one unsaved Notepad draft last (up to six steps)?")
+    ref = previous if previous and previous["name"] == app and actions[0] != "launch" else None
+    return AppRequest(goal, app, "sequence", ref, tuple(actions), draft)
+
+
 def recognize(goal, previous=None):
     """Keep direct commands, quoted tool payloads and questions on their original paths."""
+    if request := sequence(goal, previous):
+        return request
     text = " ".join(goal.casefold().strip(" .?!").split())
     text = re.sub(r"^(?:(?:hey|bro|please|kindly|can you|could you|would you)[, ]+)+", "", text)
     if (not text or re.fullmatch(r'type(?: text)? (["\']).*\1', text)

@@ -16,6 +16,9 @@ def resume_preview(preview: dict[str, Any], workspace: Path, approved_dirs: list
     goal = preview["goal"]
     policy = PathPolicy(workspace, approved_dirs)
     registry = ToolRegistry(policy)
+    if "_sequence" in preview and preview.get("status") == "approval_required":
+        from .app_sequence import advance
+        return advance(preview, policy, registry, remember_app)
     if (preview.get("status") != "approval_required"
             or preview.get("approved_roots") != [str(root) for root in policy.approved_roots]):
         return {"goal": goal, "status": "denied",

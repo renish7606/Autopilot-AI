@@ -33,6 +33,9 @@ class AppRequest:
     app: str
     operation: str
     previous: dict | None = None
+    actions: tuple[str, ...] = ()
+    draft: str = ""
+    question: str = ""
 
 
 @dataclass(frozen=True)
@@ -42,7 +45,13 @@ class OpenPdfSummary:
     names: tuple[str, ...] = ()
 
 
-TaskRequest = str | WordDraft | FolderChoice | AppRequest | OpenPdfSummary
+@dataclass(frozen=True)
+class ResumeSequence:
+    goal: str
+    state: dict
+
+
+TaskRequest = str | WordDraft | FolderChoice | AppRequest | OpenPdfSummary | ResumeSequence
 
 
 _PREFIX = re.compile(
