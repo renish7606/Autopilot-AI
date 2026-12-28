@@ -26,7 +26,7 @@ from autopilot_ai.approvals import resume_preview
 from autopilot_ai.approved_apps import load_approved_apps
 from autopilot_ai.approved_dirs import load_approved_dirs
 from autopilot_ai.conversation import ConversationSession
-from autopilot_ai.intent import TaskRequest, word_target
+from autopilot_ai.intent import TaskRequest, approved_folders_request, word_target
 from autopilot_ai.memory import TaskMemory
 from autopilot_ai.connectors import manager as mcp_runtime
 from autopilot_ai.connectors.catalog import SERVERS
@@ -69,11 +69,6 @@ _APPROVED_APPS_QUERIES = frozenset({
     "what apps are approved",
     "list approved apps",
     "show approved apps",
-})
-_APPROVED_DIRS_QUERIES = frozenset({
-    "what folders are approved",
-    "list approved dirs",
-    "show approved dirs",
 })
 
 
@@ -274,7 +269,7 @@ async def _run_and_report(
     await _send_event(ws, "planning", planner=planner)
 
     normalized_goal = goal.strip().casefold().rstrip("?.")
-    if normalized_goal in _APPROVED_APPS_QUERIES or normalized_goal in _APPROVED_DIRS_QUERIES:
+    if normalized_goal in _APPROVED_APPS_QUERIES or approved_folders_request(goal):
         try:
             if normalized_goal in _APPROVED_APPS_QUERIES:
                 approved_values = await asyncio.to_thread(load_approved_apps)
@@ -283,7 +278,7 @@ async def _run_and_report(
             else:
                 approved_values = await asyncio.to_thread(load_approved_dirs)
                 label = "Approved dirs"
-                values = [str(directory) for directory in approved_values]
+                values = [str(directory) for directory in dict.fromkeys([workspace, *approved_values])]
             meta_report = {
                 "status": "completed",
                 "goal": goal,

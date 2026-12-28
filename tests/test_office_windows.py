@@ -33,6 +33,88 @@ def setup(tmp_path, monkeypatch):
         manager.close()
 
 
+DESKTOP_BUDGET = "Create budget.xlsx with Item,Cost; Hosting,99 and save it to desktop"
+
+
+def test_choose_destination_without_retyping_content(setup, tmp_path, monkeypatch):
+    _, _, workspace = setup
+    session = ConversationSession(TaskMemory(":memory:"))
+    monkeypatch.setattr("autopilot_ai.office_save.known_folder", lambda name: tmp_path)
+    run = lambda text: run_goal(text, workspace)
+    request = session.handle(DESKTOP_BUDGET.replace("desktop", "my usual place"), run)
+    assert request["candidates"][0] == "Desktop"
+    assert not session.memory.get_context(session.session_id)
+    pending = session.handle("1", run)
+    assert pending["status"] == "approval_required"
+    assert pending["resolved_path"] == str(tmp_path / "budget.xlsx")
+    assert pending["plan"]["arguments"]["content"] == "Item,Cost; Hosting,99"
+    assert not (tmp_path / "budget.xlsx").exists()
+    literal = run('Create note.xlsx with Item; "write and save it to desktop"')
+    assert literal["resolved_path"] == str(workspace / "note.xlsx")
+
+
+def test_named_save_uses_one_review_and_rechecks_target(setup, tmp_path, monkeypatch):
+    _, _, workspace = setup
+    desktop = tmp_path / "OneDrive" / "Desktop"
+    desktop.mkdir(parents=True)
+    monkeypatch.setattr("autopilot_ai.office_save.known_folder", lambda name: desktop)
+    (workspace / "budget.xlsx").write_bytes(b"old")
+    (desktop / "budget.xlsx").write_bytes(b"mine")
+    preview = run_goal(DESKTOP_BUDGET, workspace, approved=True)
+    target = desktop / "budget-2.xlsx"
+    assert preview["status"] == "approval_required", preview
+    assert preview["resolved_path"] == str(target)
+    assert preview["plan"]["arguments"]["content"] == "Item,Cost; Hosting,99"
+    assert preview["approved_roots"] == [str(workspace)]
+    assert not target.exists()
+    monkeypatch.setattr("autopilot_ai.office_save.known_folder", lambda name: workspace)
+    assert resume_preview(preview, workspace, [])["status"] == "denied"
+    monkeypatch.setattr("autopilot_ai.office_save.known_folder", lambda name: desktop)
+    target.write_bytes(b"newer")
+    assert resume_preview(preview, workspace, [])["status"] == "denied"
+    assert target.read_bytes() == b"newer"
+    assert (workspace / "budget.xlsx").read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("goal", [
+    "Create ../outside.xlsx with A,1 and save it to Desktop",
+    "Create budget.xlsx with A,1 and save it to another folder",
+    "Create budget.xlsx with A,1 and save it to Desktop and launch Notepad",
+    "Create budget.xlsx with A,1 and save it to Desktop/Other",
+])
+def test_named_save_rejects_unresolved_or_compound_destinations(setup, goal):
+    manager, _, workspace = setup
+    assert run_goal(goal, workspace)["status"] == "clarification_required"
+    assert manager.connections["office"].thread is None
+
+
+@pytest.mark.mcp_integration
+@pytest.mark.skipif(os.getenv("AUTOPILOT_RUN_MCP_INTEGRATION") != "1", reason="enable MCP stdio integration")
+def test_budget_saved_to_temporary_windows_desktop(setup, tmp_path, monkeypatch):
+    from openpyxl import load_workbook
+
+    _, _, workspace = setup
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+    monkeypatch.setattr("autopilot_ai.office_save.known_folder", lambda name: desktop)
+    (workspace / "budget.xlsx").write_bytes(b"keep me")
+    session = ConversationSession(TaskMemory(":memory:"))
+    for goal, name in [(DESKTOP_BUDGET, "budget.xlsx"),
+                       ("Please make budget.xlsx on my Desktop with Item,Cost; Hosting,99", "budget-2.xlsx")]:
+        preview = session.handle(goal, lambda text: run_goal(text, workspace))
+        assert preview["status"] == "approval_required", preview
+        assert preview["resolved_path"] == str(desktop / name)
+        assert not (desktop / name).exists()
+        report = resume_preview(preview, workspace, [])
+        assert report["status"] == "completed", report
+        assert report["verification"]["passed"]
+        book = load_workbook(desktop / name)
+        assert list(book.active.values) == [("Item", "Cost"), ("Hosting", 99)]
+        book.close()
+    assert (workspace / "budget.xlsx").read_bytes() == b"keep me"
+    assert run_goal(f'Read "{desktop / "budget.xlsx"}"', workspace)["status"] == "denied"
+
+
 @pytest.mark.parametrize("goal", [
     "Create ../outside.docx with test", "Create bad.xlsx:stream.xlsx with Test",
     "Create missing/a.pptx with Test", "Create budget.xlsx with ,,,",

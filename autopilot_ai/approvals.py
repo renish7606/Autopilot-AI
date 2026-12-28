@@ -20,6 +20,9 @@ def resume_preview(preview: dict[str, Any], workspace: Path, approved_dirs: list
             or preview.get("approved_roots") != [str(root) for root in policy.approved_roots]):
         return {"goal": goal, "status": "denied",
                 "message": "The approved folders changed. Request a new preview."}
+    if preview.get("office_destination"):
+        from .office_save import finish_save
+        return finish_save(preview, policy)
     if preview.get("workflow") == "react_file_filter_copy":
         from .react import apply_copies
         return apply_copies(goal, policy, registry, preview["planned_actions"], preview["observations"])

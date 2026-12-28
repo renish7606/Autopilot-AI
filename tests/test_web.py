@@ -83,6 +83,8 @@ class _FakeSession:
         ("List approved apps", "Approved apps: notepad"),
         ("What folders are approved?", "Approved dirs: D:\\Agent\\workspace"),
         ("Show approved dirs.", "Approved dirs: D:\\Agent\\workspace"),
+        ("List Approved directories", "Approved dirs: D:\\Agent\\workspace"),
+        ("Can you show me all my approved folders?", "Approved dirs: D:\\Agent\\workspace"),
     ],
 )
 def test_approved_list_meta_queries_skip_the_agent_planner(

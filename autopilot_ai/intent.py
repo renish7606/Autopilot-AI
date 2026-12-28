@@ -115,6 +115,49 @@ def answer_followup(text: str) -> bool:
         _PREFIX.sub("", text), re.I))
 
 
+def approved_folders_request(goal: str) -> bool:
+    text = " ".join(_PREFIX.sub("", goal.strip()).casefold().rstrip("?.!").split())
+    return bool(re.fullmatch(
+        r"(?:(?:show|list|display|get|tell)(?: me)? (?:all )?(?:(?:my|the) )?(?:approved|allowed) "
+        r"(?:folders|directories|dirs|paths)|(?:what|which) (?:folders|directories|dirs|paths) "
+        r"are (?:approved|allowed)|(?:what|which) are (?:my |the )?approved (?:folders|directories|dirs|paths))",
+        text,
+    ))
+
+
+def workspace_listing(goal: str) -> bool:
+    """A request to browse the workspace must not recursively search every approved root."""
+    text = " ".join(_PREFIX.sub("", goal.strip()).casefold().rstrip("?.!").split())
+    return bool(re.fullmatch(
+        r"(?:show|list|display)(?: me)? (?:all )?(?:the )?files(?: and folders| or search file ?names)? "
+        r"(?:in|inside|from) (?:(?:the|my) )?(?:approved )?workspace(?: folder)?", text,
+    ))
+
+
+def office_save_request(goal: str) -> tuple[str, str] | None:
+    """Separate explicit destination instructions from the document payload."""
+    text = _PREFIX.sub("", goal.strip())
+    if not re.match(r"(?:mcp\s+)?(?:create|make|write)\s+", text, re.I):
+        return None
+    match = re.fullmatch(
+        r'(.+?\.(?:xlsx|docx|pptx)"?\s+(?:with|containing)\s+.+?)'
+        r'(?:,\s*|\s+)(?:and\s+)?(?:then\s+)?save\s+(?:(?:it|this|the file)\s+)?'
+        r'(?:in|on|to|into)\s+(.+)', text, re.I | re.S)
+    if match:
+        command, folder = match.groups()
+        if command.count('"') % 2:
+            return None  # A quoted CSV value can contain the words "save it to Desktop".
+    else:
+        match = re.fullmatch(
+            r'(.+?\.(?:xlsx|docx|pptx)"?)\s+(?:in|on|to)\s+(.+?)'
+            r'(\s+(?:with|containing)\s+.+)', text, re.I | re.S)
+        if not match:
+            return None
+        command, folder = match[1] + match[3], match[2]
+    folder = re.sub(r"^(?:my|the)\s+", "", folder.strip().casefold().rstrip(".!?"))
+    return command, folder.removesuffix(" folder").strip('"')
+
+
 def informal_command(goal: str) -> str:
     """Strip conversational filler only from recognized, non-payload forms."""
     text = _PREFIX.sub("", goal.strip()).rstrip("?!").strip()

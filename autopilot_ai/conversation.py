@@ -10,6 +10,7 @@ from .connectors.catalog import CLOUD, TOOLS, cloud_intent
 from .memory import TaskMemory
 from .intent import FolderChoice, TaskRequest, WordDraft, answer_followup, discover, document_followup, word_target
 from .intent import open_pdf_summary, window_pdf_name
+from .intent import approved_folders_request, workspace_listing, office_save_request
 from .questions import MODEL_HELP, ask, document_prompt, question_list
 from .session_state import SessionState
 from .planner import ModelPlannerError
@@ -84,7 +85,7 @@ class ConversationSession:
             data["app"] = self._app
         if self._market:
             data["market_context"] = self._market
-        if self.state.candidates and self._pending_kind not in {"folder_scope", "window"}:
+        if self.state.candidates and self._pending_kind not in {"folder_scope", "window", "office_destination"}:
             data.update(files=self.state.candidates[:500], selected=self._selected_path, pending=self._pending_kind)
         if self._retry_read:
             data["retry_read"] = self._retry_read
@@ -199,6 +200,22 @@ class ConversationSession:
     def _handle(self, message: str, run_task: TaskRunner) -> dict[str, Any]:
         text = message.strip().rstrip(".!?").strip()
         normalized = text.casefold()
+        if approved_folders_request(message):
+            return run_task(message)
+        if self._pending_kind == "office_destination":
+            choices = self.state.candidates
+            choice = next((name for name in choices if name.casefold() == normalized), None)
+            if not choice and self.state.is_candidate_reply(text):
+                choice = self.state.select_candidate(text)
+                if not choice:
+                    return self._clarify(message)
+            request = office_save_request(self._pending_goal or "")
+            self._clear()
+            if request and choice:
+                return self._new_task(f"{request[0]} and save it to {choice}", run_task)
+        if workspace_listing(message) or office_save_request(message):
+            self._clear()
+            return self._new_task(message, run_task)
         if currency := market.currency_reply(text):
             resolved = market.resume(self._market, currency[1])
             if not resolved:
@@ -346,6 +363,11 @@ class ConversationSession:
                 self._retry_read = read[1].strip('"')
                 report["message"] = f"{report.get('message', 'Read failed.')} Fix the path or permissions and type retry."
         clarification_candidates = report.get("candidates", [])
+        if report.get("candidate_kind") == "office_destination" and clarification_candidates:
+            self.state.set_pending(report["question"], clarification_candidates)
+            self._pending_kind = "office_destination"
+            self._pending_goal = message
+            return report
         if report.get("candidate_kind") == "window" and clarification_candidates:
             self.state.set_pending(report["question"], clarification_candidates)
             self._pending_kind = "window"

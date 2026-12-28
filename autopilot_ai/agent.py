@@ -16,6 +16,7 @@ from .scopes import AmbiguousReadFile, AmbiguousSearchScope, _resolve_read_scope
 from .routing import route_request
 from .intent import AppRequest, FolderChoice, TaskRequest, WordDraft, discover, informal_command
 from .intent import OpenPdfSummary, open_pdf_summary, book_summary
+from .intent import approved_folders_request, workspace_listing, office_save_request
 from .ai import tasks
 from . import app_windows
 from . import market, questions
@@ -56,6 +57,16 @@ def run_goal(
         from .workflows import preview_word
         return preview_word(request, policy, registry)
     auto = planner == "auto" and not desktop_delay_seconds
+    if isinstance(request, str) and not desktop_delay_seconds:
+        if approved_folders_request(goal):
+            return {"goal": goal, "status": "completed",
+                    "message": "Approved dirs: " + ", ".join(map(str, policy.approved_roots))}
+        if planner in {"auto", "heuristic"} and workspace_listing(goal):
+            listing = tool_step("list_directory", {"path": "."}, "List entries in the approved workspace.")
+            return execute_steps(goal, policy, registry, [listing], "heuristic")
+        if save := office_save_request(goal):
+            from .office_save import preview_save
+            return preview_save(goal, policy, *save)
     if auto:
         pdf = request if isinstance(request, OpenPdfSummary) else open_pdf_summary(goal)
         if pdf:

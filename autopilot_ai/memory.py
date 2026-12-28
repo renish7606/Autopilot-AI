@@ -196,4 +196,15 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         item["output"] = json.loads(encoded) if encoded is not None else None
     except (TypeError, json.JSONDecodeError):
         item["output"] = None
+    # Legacy rows stored a successful tool call even if the independent check failed.
+    output = item["output"]
+    if item["status"] == "success" and isinstance(output, dict):
+        verification = output.get("verification")
+        result = output.get("tool_result")
+        data = result.get("output") if isinstance(result, dict) else None
+        incomplete = item["tool_name"] == "search_files" and isinstance(data, dict) and data.get("complete") is False
+        if incomplete or output.get("status") == "partially_completed":
+            item["status"] = "partially_completed"
+        elif isinstance(verification, dict) and verification.get("passed") is False:
+            item["status"] = "failed"
     return item
