@@ -5,7 +5,7 @@ const connections = {
   git: { icon: GitBranch, description: "Read a trusted local repository. AutoPilot cannot commit, push or delete through this connection." },
   playwright: { icon: Globe, description: "Read public pages in a fresh, script-free Chromium tab. Same-host link clicks and field previews need approval. Forms cannot be submitted." },
   windows: { icon: Monitor, description: "Use exact window titles. AutoPilot can inspect control labels and change window states or standard Windows checkboxes after approval." },
-  office: { icon: Files, description: "Read .docx, .xlsx and .pptx files in approved folders. Save new files or revised copies in the workspace. Originals stay unchanged." },
+  office: { icon: Files, description: "Read Office files in approved folders. Save in the workspace or approve a new file on Desktop, in Documents or in Downloads. Originals stay unchanged." },
   github: { icon: Github, description: "Read repository details, issues and pull requests. Public repositories work without a token." },
   gmail: { icon: Mail, description: "Read and search Gmail. Use a local model for summaries and reply drafts. No mail is sent or saved to Gmail." },
   drive: { icon: Cloud, description: "Search filenames and read Google Docs, Slides, the first sheet of a spreadsheet, or text files. Drive access is read-only." },
@@ -169,7 +169,9 @@ function ConnectionSettings({ profile, folders, onUpdate }: {
   </div>;
 }
 
-export default function McpPanel({ folders, requestOpen }: { folders: string[]; requestOpen: {id:string} | null }) {
+export default function McpPanel({ folders, requestOpen, onOpen }: {
+  folders: string[]; requestOpen: {id:string} | null; onOpen: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [selected, setSelected] = useState("git");
@@ -185,6 +187,7 @@ export default function McpPanel({ folders, requestOpen }: { folders: string[]; 
 
   useEffect(() => {
     if (!open) return;
+    onOpen();
     let active = true;
     const refresh = async () => {
       try {
@@ -197,7 +200,7 @@ export default function McpPanel({ folders, requestOpen }: { folders: string[]; 
     void refresh();
     const timer = window.setInterval(refresh, 6000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [open]);
+  }, [open, onOpen]);
 
   const profile = profiles.find(p => p.id === selected);
   return <>

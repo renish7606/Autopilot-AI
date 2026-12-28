@@ -94,6 +94,7 @@ export interface HistoryEntry {
 export type PlannerMode = "auto" | "ollama" | "heuristic" | "langgraph";
 
 export interface RunOptions {
+  routine?: {id:string;inputs:Record<string,string>};
   provider?: "auto" | "ollama" | "openai" | "gemini";
   planner?: PlannerMode;
   workspace?: string;

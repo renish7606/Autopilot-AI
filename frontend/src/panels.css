@@ -8,15 +8,38 @@ dialog::backdrop {background:#0008;backdrop-filter:blur(6px)}
 .panel-title .icon-button {margin-left:auto}
 .modal p,.mcp-dialog p,.mcp-dialog small,.mcp-log,.setting span,.task-row small,.document small {font-size:13px;color:var(--muted);line-height:1.65}
 .modal p {margin:0 4px 12px}
+.daily {margin:12px 0;overflow-wrap:anywhere}
+.daily h3 {font-size:14px;font-weight:550;margin:18px 4px 10px}
+.daily form,.routine {border:1px solid var(--rim);border-radius:18px;padding:14px}
+.routine {padding:0;margin:8px 0}
+.routine form {border:0;padding-top:4px}
+.routine-name {display:grid;grid-template-columns:auto 1fr;gap:3px 10px;text-align:left;width:100%;padding:12px 16px;border-radius:18px}
+.routine-name:hover {background:var(--hover)}
+.routine-name svg {grid-row:span 2;align-self:center}
+.routine-name small {font-size:12px;color:var(--muted)}
+.daily label {display:block;font-size:13px}
+.daily input,.daily textarea,.daily select {display:block;width:100%;border-radius:12px;border:1px solid var(--rim);padding:10px 12px;background:var(--surface);color:var(--text);margin:6px 0 12px}
+.daily .row,.approval .row,.progress {flex-wrap:wrap}
+.daily [role="alert"] {color:var(--amber)}
+.daily .row {font-size:13px;margin:10px 0}
+.task-row p,.task-row summary {overflow-wrap:anywhere}
+.daily :focus-visible {outline:2px solid var(--text);outline-offset:2px}
+@media(max-width:460px) {
+  .modal>div {padding-inline:14px}
+  .daily .row button {flex:1 1 auto}
+}
 .modal .session-list {margin-top:14px}
 .modal .session-item {height:42px}
 .modal .sidebar-bottom {display:none}
 .modal .filter {margin-bottom:8px}
 .ai-models {margin:16px 0;border-top:1px solid var(--line);padding-top:16px}
 .ai-models h3 {font-size:15px;font-weight:600;margin:0 4px 5px}
-.ai-connection {border-radius:16px;border:1px solid var(--rim);margin:8px 0;padding:0 14px}
-.ai-connection summary {font-size:14px;cursor:pointer;padding:13px 0}
-.ai-connection summary span {float:right;font-size:12px;color:var(--muted);max-width:60%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.setup-link {margin:12px auto 0;color:var(--muted);padding:6px 12px;font-size:13px;border-radius:20px}
+.setup-link:hover {background:var(--hover);color:var(--text)}
+.setup[open] {padding-bottom:12px}
+.ai-connection,.setup {border-radius:16px;border:1px solid var(--rim);margin:8px 0;padding:0 14px}
+:is(.ai-connection,.setup) summary {font-size:14px;cursor:pointer;padding:13px 0}
+:is(.ai-connection,.setup) summary span {float:right;font-size:12px;color:var(--muted);max-width:60%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .ai-connection input,.ai-models select {font-size:13px;border:1px solid var(--rim);border-radius:12px;padding:10px;background:var(--surface);max-width:100%}
 .ai-connection input,.ai-connection select {width:100%;margin-bottom:10px}
 .ai-models .setting select {max-width:55%}

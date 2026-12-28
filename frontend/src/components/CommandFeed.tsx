@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, LoaderCircle, FileText } from "lucide-react";
 import type { AgentEvent, HistoryEntry, RunOptions, ApprovalHandler, StepReport } from "../lib/types";
+import { action } from "../hooks/useDashboard";
 import ApprovalCard from "./ApprovalCard";
 import FlightMark from "./FlightMark";
 import { providerNames } from "./AiModels";
@@ -21,6 +22,7 @@ interface CommandFeedProps extends ComposerOptions {
   pendingApproval: AgentEvent | null;
   onSubmit: (goal: string, options: RunOptions) => void;
   onApprove: ApprovalHandler;
+  onPause: ApprovalHandler;
   onDeny: ApprovalHandler;
 }
 
@@ -40,20 +42,19 @@ function prettyStatus(status: string): string {
   return status.replace(/_/g, " ").replace(/^./, (character: string) => character.toUpperCase());
 }
 
-function UnsupportedCard({ message }: { message: string }) {
+function UnsupportedCard({ message, run }: { message: string; run?: (goal:string)=>void }) {
   return <article className="notice-card">
     <h3 className="text-sm font-medium text-zinc-200">Not supported yet</h3>
     <p className="mt-2 text-sm leading-6 text-zinc-400">{message}</p>
     <p className="mt-3 text-xs font-medium text-zinc-400">Try a supported request:</p>
-    <ul className="mt-2 list-inside list-disc space-y-1 text-xs leading-5 text-zinc-400">
-      <li>Show files or search filenames in the approved workspace</li>
-      <li>Search the web or read a public webpage</li>
-      <li>Inspect the active desktop window</li>
-    </ul>
+    <div className="choices">
+      {["List files in workspace", "List approved directories", "Find PDFs"].map(goal=>
+        <button type="button" key={goal} disabled={!run} onClick={()=>run?.(goal)}>{goal}</button>)}
+    </div>
   </article>;
 }
 
-export default function CommandFeed({ events, history, isRunning, isConnected, pendingApproval, loading, onSubmit, onApprove, onDeny, documents, launcher, closeLauncher, openConnection, openSettings, startModel, starting }: CommandFeedProps) {
+export default function CommandFeed({ events, history, isRunning, isConnected, pendingApproval, loading, onSubmit, onApprove, onPause, onDeny, documents, launcher, closeLauncher, openConnection, openSettings, startModel, starting }: CommandFeedProps) {
   const scroll = useRef<HTMLDivElement>(null);
   const lastOptions = useRef<RunOptions>({});
   function send(goal: string, options: RunOptions) {
@@ -68,6 +69,15 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
     (("planner" in previous && previous.planner==="document") ||
      ("general_answer" in previous && previous.general_answer===false) ||
      ("answer" in previous && typeof previous.answer==="string"));
+  const task=[...events].reverse().find(event=>event.event==="task_started");
+  const [stopping,setStopping]=useState("");
+  const [stopError,setStopError]=useState("");
+  async function stop() {
+    if (!task?.session_id || typeof task.control_id!=="string") return;
+    setStopping(task.control_id);setStopError("");
+    try {await action("sessions/"+task.session_id+"/manage",{operation:"stop",control_id:task.control_id})}
+    catch {setStopError("Check the latest result before trying again.");setStopping("")}
+  }
   const welcome = !documents.source && !events.length && !history.length && !isRunning;
 
   function jump() {
@@ -112,7 +122,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                 return <StepCard key={index} event={event} open={documents.open}/>;
               case "approval_required":
                 return pendingApproval === event
-                  ? <ApprovalCard key={index} event={event} onApprove={(remember) => onApprove(event, remember)} onDeny={() => onDeny(event)} />
+                  ? <ApprovalCard key={index} event={event} onPause={()=>onPause(event)} onApprove={(remember) => onApprove(event, remember)} onDeny={() => onDeny(event)} />
                   : null;
               case "approval_denied":
                 return <p key={index} className="text-sm text-zinc-400">{event.message?.startsWith("Fallback") ? event.message : "Approval declined. The operation was not run."}</p>;
@@ -132,10 +142,11 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                 const report = event.report;
                 const success = event.event === "task_completed";
                 if (report?.status === "unsupported") {
-                  return <UnsupportedCard key={`${index}-unsupported`} message={report.message ?? "This request is outside the agent's current supported tools."} />;
+                  return <UnsupportedCard key={`${index}-unsupported`} message={report.message ?? "This request is outside the agent's current supported tools."}
+                    run={last===event && isConnected && !loading && !isRunning ? goal=>send(goal,{provider:"ollama"}) : undefined}/>;
                 }
                 const partial = report?.status === "partially_completed";
-                const heading = partial ? "Partially completed" : report?.status === "answered" ? "AutoPilot"
+                const heading = report?.status==="cancelled"?"Stopped":partial ? "Partially completed" : report?.status === "answered" ? "AutoPilot"
                   : report?.status === "candidate_selected" ? "File selected" : success ? "Task finished" : "Task failed";
                 const plannedStderr = report?.plan?.arguments?.stderr;
                 const output = report?.tool_result?.output;
@@ -143,7 +154,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                 const isWindowsCmdError = /is not recognized as an internal or external command/i.test(
                   `${typeof plannedStderr === "string" ? plannedStderr : ""}\n${typeof outputStderr === "string" ? outputStderr : ""}`,
                 );
-                const failureHint = report?.planner==="app_task" || /MCP connections|Ollama|local model/i.test(report?.message ?? "") ? ""
+                const failureHint = report?.status==="cancelled" || report?.planner==="app_task" || /MCP connections|Ollama|local model/i.test(report?.message ?? "") ? ""
                   : ["search_web", "open_webpage"].includes(report?.plan?.tool_name ?? "")
                     ? "Check your internet connection or try a different public page."
                   : report?.status === "denied"
@@ -167,7 +178,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                     <button className="source-link" onClick={()=>documents.goToPage(event.citation!.page)}>
                       <FileText size={15}/>View source · Page {event.citation.page}
                     </button>}
-                  {!success && failureHint && <p className="mt-3 text-xs leading-5 text-zinc-400"><span className="font-medium text-zinc-400">Try this:</span> {failureHint}</p>}
+                  {!success && failureHint && <details><summary>More help</summary><p className="mt-3 text-xs leading-5 text-zinc-400"><span className="font-medium text-zinc-400">Try this:</span> {failureHint}</p></details>}
                   {report?.planner_note && <p className="mt-2 text-xs text-zinc-400">{report.planner_note}</p>}
                 </article>;
               }
@@ -182,11 +193,14 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
             }
           })}
           {isRunning && <div className="progress" role="status"><LoaderCircle size={15} className="animate-spin"/>
-            {last?.event === "planning" ? "Planning with " + last.planner + "…" : "Working…"}</div>}
+            {stopping && task?.control_id===stopping ? "Stopping after the current operation…" : last?.event==="planning" ? "Planning with "+last.planner+"…" : "Working…"}
+            {task && typeof task.control_id==="string" && task.control_id!==stopping &&
+              <button className="secondary" onClick={stop}>Stop</button>}
+            {stopError && <span>{stopError}</span>}</div>}
         </div>
       </div>}
       {away && <button className="jump" onClick={jump} aria-label="Jump to latest"><ArrowDown size={17}/></button>}
-      <InputBar previousDocument={previousDocument} launcher={launcher} closeLauncher={closeLauncher} documents={documents} welcome={welcome} isRunning={isRunning} loading={loading} approval={!!pendingApproval} isConnected={isConnected} onSubmit={send}/>
+      <InputBar openSettings={openSettings} previousDocument={previousDocument} launcher={launcher} closeLauncher={closeLauncher} documents={documents} welcome={welcome} isRunning={isRunning} loading={loading} approval={!!pendingApproval} isConnected={isConnected} onSubmit={send}/>
     </section>
   );
 }

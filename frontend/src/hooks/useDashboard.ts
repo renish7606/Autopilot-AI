@@ -11,6 +11,11 @@ export async function api<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 
+export function action<T>(url:string,data:object) {
+  return api<T>(url,{method:"POST",headers:{"Content-Type":"application/json","X-AutoPilot-Action":"1"},
+    body:JSON.stringify(data),redirect:"error",cache:"no-store"});
+}
+
 export function useDashboard() {
   const [status, setStatus] = useState<ModelStatus | null>(null);
   const [revision, setRevision] = useState(0);
@@ -29,8 +34,12 @@ export function useDashboard() {
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
+    let pending=false;
     const load = () => {
-      if (!document.hidden) api<ModelStatus>("status", { signal }).then(setStatus).catch(() => { if (!signal.aborted) setStatus(null); });
+      if (document.hidden || pending) return;
+      pending=true;
+      api<ModelStatus>("status",{signal}).then(setStatus)
+        .catch(()=>{if (!signal.aborted) setStatus(null)}).finally(()=>{pending=false});
     };
     load();
     const timer = window.setInterval(load, 30000);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { AgentEvent, RunOptions, ApprovalHandler } from "../lib/types";
 
 const MAX_RECONNECTS = 5;
@@ -13,6 +13,7 @@ export interface AgentClient {
   sendGoal: (goal: string, options?: RunOptions) => void;
   sendApproval: ApprovalHandler;
   dismissApproval: ApprovalHandler;
+  toggleReview: ApprovalHandler;
   selectSession: (sessionId: string) => void;
   newSession: () => void;
   reconnect: () => void;
@@ -44,7 +45,8 @@ export function useAgent(): AgentClient {
     setEvents((current) => [...current.slice(-99), event]);
   }, []);
 
-  useEffect(() => {
+  // Start connecting before the sidebar and model settings request their data.
+  useLayoutEffect(() => {
     let disposed = false;
 
     const connect = () => {
@@ -130,7 +132,7 @@ export function useAgent(): AgentClient {
     send({ type: "run_goal", goal: cleanGoal, ...(currentSessionId ? { session_id: currentSessionId } : {}), ...request });
   }, [currentSessionId, send]);
 
-  const decide = useCallback((event: AgentEvent, type: "approve" | "deny", rememberApp = false) => {
+  const decide = useCallback((event: AgentEvent, type: "approve" | "deny" | "pause" | "resume", rememberApp = false) => {
     if (event !== pendingApproval || !event.approval_id || !event.session_id) return;
     setPendingApproval(null);
     setIsRunning(true);
@@ -138,6 +140,7 @@ export function useAgent(): AgentClient {
   }, [pendingApproval, send]);
   const sendApproval: ApprovalHandler = (event, rememberApp) => decide(event, "approve", rememberApp);
   const dismissApproval: ApprovalHandler = (event) => decide(event, "deny");
+  const toggleReview: ApprovalHandler = event => decide(event,event.paused?"resume":"pause");
   const selectSession = useCallback((sessionId: string) => {
     setCurrentSessionId(sessionId);
     setEvents([]);
@@ -150,5 +153,5 @@ export function useAgent(): AgentClient {
     setIsRunning(false);
   }, []);
 
-  return { events, isConnected, isRunning, currentSessionId, pendingApproval, sendGoal, sendApproval, dismissApproval, selectSession, newSession, reconnect };
+  return { events, isConnected, isRunning, currentSessionId, pendingApproval, sendGoal, sendApproval, dismissApproval, toggleReview, selectSession, newSession, reconnect };
 }

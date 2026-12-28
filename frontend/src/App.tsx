@@ -17,6 +17,7 @@ export default function App() {
 
   const newSession = () => {
     agent.newSession();
+    setRefreshKey(key=>key+1);
     setHistory([]);
   };
 
@@ -42,6 +43,7 @@ export default function App() {
     onSelectSession={selectSession}
     onSubmit={submit}
     onApprove={agent.sendApproval}
+    onPause={agent.toggleReview}
     onDeny={agent.dismissApproval}
   />;
 }

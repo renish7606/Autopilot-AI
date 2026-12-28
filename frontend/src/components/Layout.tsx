@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { AgentEvent, HistoryEntry, RunOptions, ApprovalHandler } from "../lib/types";
 import CommandFeed from "./CommandFeed";
 import Inspector from "./Inspector";
@@ -21,6 +21,7 @@ interface LayoutProps {
   onSelectSession: (sessionId: string, history: HistoryEntry[]) => void;
   onSubmit: (goal: string, options: RunOptions) => void;
   onApprove: ApprovalHandler;
+  onPause: ApprovalHandler;
   onDeny: ApprovalHandler;
   reconnect: () => void;
 }
@@ -29,7 +30,8 @@ function Panel({ name, open, modal, close, children }: {
   name: string; open: boolean; modal: boolean; close: () => void; children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // Open the mobile drawer before a nested settings or MCP dialog takes focus.
+  useLayoutEffect(() => {
     const panel = ref.current!;
     if (!open) return;
     // Keep desktop panels in the normal tab order. Only mobile drawers trap focus.
@@ -150,6 +152,8 @@ export default function Layout(props: LayoutProps) {
       <Sidebar refreshKey={props.refreshKey} activeSessionId={props.activeSessionId} busy={busy} connection={connection}
         page={page} setPage={setPage} compact={compact} model={model} events={props.events} history={props.history}
         light={light} toggleTheme={toggleTheme} showInspector={inspect}
+        onRoutine={(name,routine)=>{detach();submit("Routine · "+name,{routine,provider:"ollama"})}}
+        connected={props.connected}
         onBrowse={workspace=>{if(props.connected) submit("List files in workspace",{workspace,planner:"heuristic"});else setNotice("Reconnect before browsing.")}}
         onLoading={setLoading} onClose={() => setSidebar(false)}
         onNewSession={() => { switchView(); props.onNewSession(); }}
@@ -163,6 +167,7 @@ export default function Layout(props: LayoutProps) {
         onSettings={()=>{setSidebar(true);setPage("Settings")}}/>
       {model.startError && !model.status?.ollama_available && <p role="alert" className="alert-line">{model.startError}</p>}
       <CommandFeed key={view} events={props.events} history={props.history} isRunning={props.isRunning}
+        onPause={props.onPause}
         openSettings={()=>{setSidebar(true);setPage("Settings")}}
         openConnection={id=>{setSidebar(true);setConnection({id})}}
         startModel={model.status?.ollama_available ? undefined : model.startModel} starting={model.starting}

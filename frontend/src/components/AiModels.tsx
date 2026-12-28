@@ -51,18 +51,19 @@ export function ModelSettings({children,localModel}: {children: ReactNode; local
   const [profiles, setProfiles] = useState<Partial<Record<Cloud, Profile>>>({});
   const [policy,setPolicy] = useState<Preferences|null>(null);
   const revision = useRef({gemini:0,openai:0});
+  const refreshing = useRef(false);
   const refresh = useCallback(()=>{
-    post<Preferences>("preferences").then(value=>
-      setPolicy(old=>old && old.revision>value.revision ? old : value)
-    ).catch(()=>setPolicy(null));
-    for (const id of ids) {
-      const version = ++revision.current[id];
-      request<Profile>(id,"status").then(profile=>{
-        if (version===revision.current[id]) setProfiles(old=>({...old,[id]:profile}));
-      }).catch(()=>{
-        if (version===revision.current[id]) setProfiles(old=>({...old,[id]:undefined}));
+    if (refreshing.current) return;
+    refreshing.current=true;
+    const before={...revision.current};
+    post<{profiles:Partial<Record<Cloud,Profile>>;preferences:Preferences}>("overview").then(data=>{
+      setPolicy(old=>old && old.revision>data.preferences.revision ? old : data.preferences);
+      setProfiles(old=>{
+        const next={...old};
+        for (const id of ids) if (before[id]===revision.current[id]) next[id]=data.profiles[id];
+        return next;
       });
-    }
+    }).catch(()=>setPolicy(null)).finally(()=>{refreshing.current=false});
   },[]);
   async function save(patch: Partial<Preferences>) {
     if (!policy) throw new Error("Reload AI settings.");

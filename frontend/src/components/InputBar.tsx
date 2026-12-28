@@ -11,6 +11,7 @@ export interface ComposerOptions {
   closeLauncher: () => void;
 }
 interface InputBarProps extends ComposerOptions {
+  openSettings: () => void;
   previousDocument: boolean;
   welcome: boolean;
   isRunning: boolean;
@@ -52,7 +53,7 @@ function routeHint(text: string, document: boolean, previousDocument: boolean) {
   return "General questions";
 }
 
-export default function InputBar({ welcome, isRunning, isConnected, approval, loading, onSubmit, documents, launcher, closeLauncher, previousDocument }: InputBarProps) {
+export default function InputBar({ welcome, isRunning, isConnected, approval, loading, onSubmit, documents, launcher, closeLauncher, previousDocument, openSettings }: InputBarProps) {
   const [goal, setGoal] = useState("");
   const {profiles,current,localModel,policy} = useModels();
   type Mode = PlannerMode | "gemini" | "openai" | "local";
@@ -162,6 +163,7 @@ export default function InputBar({ welcome, isRunning, isConnected, approval, lo
         {actions.slice(0,4).map(({ label, goal, Icon }) =>
           <button key={label} type="button" onClick={() => fill(goal)} title={goal}><Icon size={15}/>{label}</button>)}
       </div>}
+      {welcome && <button className="setup-link" onClick={openSettings}>Check setup</button>}
     </div>
     <input hidden type="file" ref={file} accept=".pdf,application/pdf" aria-label="Attach PDF" onChange={e=>{
       const picked = e.target.files?.[0]; e.target.value=""; if (picked) documents.attach(picked);

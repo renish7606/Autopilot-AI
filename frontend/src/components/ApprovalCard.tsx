@@ -6,9 +6,10 @@ interface ApprovalCardProps {
   event: AgentEvent;
   onApprove: (remember?: boolean) => void;
   onDeny: () => void;
+  onPause: () => void;
 }
 
-export default function ApprovalCard({ event, onApprove, onDeny }: ApprovalCardProps) {
+export default function ApprovalCard({ event, onApprove, onDeny, onPause }: ApprovalCardProps) {
   const plan = event.plan;
   const local = event.cloud_provider==="Ollama";
   if (typeof event.cloud_provider === "string") return (
@@ -25,6 +26,12 @@ export default function ApprovalCard({ event, onApprove, onDeny }: ApprovalCardP
       </div>
     </article>
   );
+  if (event.paused) return <article className="approval" role="region" aria-label="Paused review">
+    <h3>Review paused</h3>
+    <p>{plan?.description} · No approval granted. The original five-minute limit still applies.</p>
+    <div className="row"><button className="primary" onClick={onPause}>Resume review</button>
+      <button className="secondary" onClick={onDeny}>Cancel task</button></div>
+  </article>;
   const actions = Array.isArray(event.planned_actions) ? event.planned_actions : [];
   const args = plan?.arguments;
   const office = !actions.length && /^mcp_(word|excel|powerpoint)_write$/.test(plan?.tool_name ?? "");
@@ -48,7 +55,9 @@ export default function ApprovalCard({ event, onApprove, onDeny }: ApprovalCardP
           {event.resolved_path && <p className="mt-2 break-all text-xs text-zinc-300">Target · {event.resolved_path}</p>}
           <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-950 p-3 text-xs text-zinc-200">{preview}</pre>
           {event.message && <p className="mt-2 text-xs leading-5 text-zinc-400">{event.message}</p>}
+          {Array.isArray(event.remaining) && event.remaining.length>0 && <p>Next · {event.remaining.join(" → ")}</p>}
           <div className="mt-4 flex flex-wrap gap-2">
+            <button type="button" onClick={onPause} className="secondary">Pause</button>
             <button type="button" onClick={() => onApprove(false)} className="primary">Allow once</button>
             {event.can_remember_app && <button type="button" onClick={() => onApprove(true)} className="rounded-md border border-zinc-600 px-3 py-1.5 text-xs text-zinc-100 hover:bg-zinc-800">Always allow this app</button>}
             <button type="button" onClick={onDeny} className="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800">Deny</button>
