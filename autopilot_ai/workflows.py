@@ -3,8 +3,7 @@
 from pathlib import Path
 import re
 
-from .agent import execute_steps, tool_step
-from .connectors.catalog import direct_step
+from .agent import execute_steps, read_search_hit, tool_step
 from .conversation import _answer_from_read
 from .intent import Discovery, OpenPdfSummary, WordDraft
 from .planner import _requested_extensions
@@ -80,8 +79,7 @@ def summarize_open_pdf(request: OpenPdfSummary, policy, registry):
     if len(paths) > 1 or not exact:
         return {**clarification, "candidate_kind": "read_file", "requested_tool": "summarize",
                 "candidates": paths, "question": "Which file should I summarize? Check the path against your open PDF."}
-    read = tool_step("read_file_contents", {"path": paths[0]})
-    result = execute_steps(request.goal, policy, registry, [read], "heuristic")
+    result = read_search_hit(request.goal, policy, registry, found, paths[0])
     if result["status"] == "completed":
         _answer_from_read(request.goal, "summarize", result)
     return result
@@ -129,8 +127,7 @@ def run_discovery(goal, request, policy, registry):
         found.update(selected_path=path, message=f"{label} matching file\n{path}\nYou can ask me to read or summarize it.")
         return found
 
-    read = direct_step(f'read "{path}"') or tool_step("read_file_contents", {"path": path})
-    result = execute_steps(goal, policy, registry, [read], "heuristic")
+    result = read_search_hit(goal, policy, registry, found, path)
     if result["status"] == "completed" and request.action != "read":
         _answer_from_read(goal, request.action, result)
     steps = [found, result]

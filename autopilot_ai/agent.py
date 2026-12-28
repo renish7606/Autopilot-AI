@@ -271,16 +271,52 @@ def search_and_read(goal: str, policy: PathPolicy, registry: ToolRegistry) -> di
                 "question": "Which of these matching files should I read?", "candidates": hits,
                 "candidate_kind": "read_file", "requested_tool": "read_file_contents"}
     path = hits[position - 1]
-    read = direct_step(f'read "{path}"') or tool_step("read_file_contents", {"path": path}, "Read the selected search result.")
-    read.step_id = "step-2"
-    result = execute_steps(goal, policy, registry, [read], "heuristic")
+    result = read_search_hit(goal, policy, registry, found, path)
     success = result["status"] == "completed"
     return {
         "goal": goal, "planner": "heuristic", "steps": [found, result], "iterations": 0,
         "approved_roots": found["approved_roots"],
+        "progress": [
+            {"title": "Find matching files", "status": "completed", "requires_approval": False},
+            {"title": f"Read {Path(path).name}", "status": "completed" if success else "failed",
+             "requires_approval": False},
+        ],
         "status": "completed" if success else "partially_completed",
         "message": f"Found and read {Path(path).name}." if success else result.get("message", "Could not verify the read."),
     }
+
+
+def read_search_hit(goal, policy, registry, found, path):
+    """Read only a verified absolute hit. Never search again for a vanished basename."""
+    output = found.get("tool_result", {}).get("output", {})
+    hits = (output.get("matches", []) if found.get("plan", {}).get("tool_name") == "search_files"
+            else [row["file_path"] for row in output.get("results", [])])
+    failed = {"status": "failed", "goal": goal,
+              "message": "The selected search result changed or could not be verified. Search again."}
+    target = Path(path)
+    if (found.get("status") != "completed" or not found.get("verification", {}).get("passed")
+            or path not in hits or not target.is_absolute()):
+        return failed
+    try:
+        root_index = next(i for i, root in enumerate(policy.approved_roots) if target.is_relative_to(root))
+        relative = str(target.relative_to(policy.approved_roots[root_index]))
+        if policy.resolve_path(relative, root_index) != target:
+            return failed
+        version = file_version(target)
+        if not version:
+            return failed
+        read = direct_step(f'read "{path}"')
+        if not read or read.tool_name != "mcp_office_read":
+            read = tool_step("read_file_contents", {"path": relative, "root_index": root_index},
+                             "Read the selected search result.")
+        read.step_id = "step-2"
+        result = execute_steps(goal, policy, registry, [read], "heuristic", resolved=True)
+        if (file_version(target) != version or result["status"] == "completed"
+                and Path(result["tool_result"]["output"].get("path", "")) != target):
+            return failed
+        return result
+    except (OSError, ValueError, RuntimeError, StopIteration):
+        return failed
 
 
 APPROVAL_TOOLS = frozenset({
