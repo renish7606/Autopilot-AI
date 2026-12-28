@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowDown, LoaderCircle, FileText } from "lucide-react";
 import type { AgentEvent, HistoryEntry, RunOptions, ApprovalHandler, StepReport } from "../lib/types";
 import { action } from "../hooks/useDashboard";
-import ApprovalCard from "./ApprovalCard";
+import ApprovalCard, { PlanProgress } from "./ApprovalCard";
 import FlightMark from "./FlightMark";
 import { providerNames } from "./AiModels";
 import { documentFrom } from "../lib/documents";
@@ -116,6 +116,8 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
           {events.map((event, index) => {
             switch (event.event) {
               case "task_started":
+                if (event.progress?.length) return isRunning && event === task
+                  ? <PlanProgress key={index} rows={event.progress}/> : null;
                 if (events[index-1]?.event === "approval_required") return null;
                 return <article key={index} className="bubble">{event.goal}</article>;
               case "step_done":
@@ -125,6 +127,9 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                   ? <ApprovalCard key={index} event={event} onPause={()=>onPause(event)} onApprove={(remember) => onApprove(event, remember)} onDeny={() => onDeny(event)} />
                   : null;
               case "approval_denied":
+                if (event.progress?.length) return <article key={index} className="outcome">
+                  <PlanProgress rows={event.progress}/><p>Stopped. No further steps will run.</p>
+                </article>;
                 return <p key={index} className="text-sm text-zinc-400">{event.message?.startsWith("Fallback") ? event.message : "Approval declined. The operation was not run."}</p>;
               case "clarification":
                 return <article key={`${index}-clarify`} className="notice-card">
@@ -165,6 +170,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                     ? "Some websites block automated requests. Try a public page such as https://example.com."
                     : "Check that the file or folder exists and is approved. If local planning failed, try the Heuristic planner.";
                 return <article key={index} className="outcome">
+                  <PlanProgress rows={report?.progress}/>
                   {heading==="AutoPilot" ? <div className="byline"><FlightMark/>AutoPilot</div> :
                     <h3 className={partial ? "partial" : success ? "complete" : "failure"}>{heading}</h3>}
                   {report?.summary && <p>{report.summary}</p>}

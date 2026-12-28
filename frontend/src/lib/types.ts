@@ -2,7 +2,14 @@ export type EventName =
   | "session_created" | "task_started" | "planning" | "step_start" | "step_done"
   | "approval_denied" | "approval_required" | "clarification" | "task_completed" | "task_failed" | "error";
 
+export interface TaskProgress {
+  title: string;
+  status: "completed" | "waiting" | "pending" | "running" | "failed" | "cancelled" | "skipped";
+  requires_approval: boolean;
+}
+
 export interface AgentEvent {
+  progress?: TaskProgress[];
   event: EventName;
   approval_id?: string;
   can_remember_app?: boolean;
@@ -55,6 +62,7 @@ export interface StepReport {
 }
 
 export interface AgentReport {
+  progress?: TaskProgress[];
   provider?: string;
   model?: string;
   connection?: string;

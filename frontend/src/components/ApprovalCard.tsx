@@ -1,6 +1,23 @@
 import { ShieldAlert } from "lucide-react";
 import { providerNames } from "./AiModels";
-import type { AgentEvent } from "../lib/types";
+import type { AgentEvent, TaskProgress } from "../lib/types";
+
+export function PlanProgress({ rows }: { rows?: TaskProgress[] }) {
+  if (!rows?.length) return null;
+  return <ol aria-label="Task steps" aria-live="polite" className="my-3 space-y-2 text-sm">
+    {rows.map(({title, status, requires_approval}, i) => {
+      const active = status === "waiting" || status === "running";
+      const color = status === "completed" ? "text-emerald-400" : status === "failed" ? "text-red-400"
+        : active ? "text-amber-400" : "text-zinc-400";
+      return <li key={i} aria-current={active ? "step" : undefined} className="flex items-baseline justify-between gap-3">
+        <span className={active ? "font-medium" : "text-zinc-400"}>{i+1}. {title}</span>
+        <span className={"shrink-0 text-xs " + color}>
+          {requires_approval && status === "pending" ? "Needs approval" : status === "waiting" ? "Awaiting approval" : status[0].toUpperCase()+status.slice(1)}
+        </span>
+      </li>;
+    })}
+  </ol>;
+}
 
 interface ApprovalCardProps {
   event: AgentEvent;
@@ -28,6 +45,7 @@ export default function ApprovalCard({ event, onApprove, onDeny, onPause }: Appr
   );
   if (event.paused) return <article className="approval" role="region" aria-label="Paused review">
     <h3>Review paused</h3>
+    <PlanProgress rows={event.progress}/>
     <p>{plan?.description} · No approval granted. The original five-minute limit still applies.</p>
     <div className="row"><button className="primary" onClick={onPause}>Resume review</button>
       <button className="secondary" onClick={onDeny}>Cancel task</button></div>
@@ -45,6 +63,7 @@ export default function ApprovalCard({ event, onApprove, onDeny, onPause }: Appr
         <ShieldAlert size={17} className="mt-0.5 shrink-0 text-amber-500" />
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-medium text-zinc-100">Approval required</h3>
+          <PlanProgress rows={event.progress}/>
           {(event.provider==="gemini" || event.provider==="openai") && typeof event.model==="string" &&
             <small>Planned with {providerNames[event.provider]} · {event.model}</small>}
           <p className="mt-2 text-sm text-zinc-300">{plan?.description ?? (actions.length ? `${actions.length} planned action(s) will modify data.` : "This operation will change data.")}</p>

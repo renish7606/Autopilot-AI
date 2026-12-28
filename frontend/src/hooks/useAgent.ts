@@ -90,7 +90,7 @@ export function useAgent(): AgentClient {
       socket.onclose = () => {
         if (disposed) return;
         socketRef.current = null;
-        if (busy.current) appendEvent({ event: "error", message: "Connection lost. Check session history before repeating a task. Pending approvals have expired." });
+        if (busy.current) appendEvent({ event: "error", message: "Connection lost. Pending approvals have expired. Check session history before repeating a task. For an interrupted app review, type retry in this chat to check for remaining steps." });
         busy.current = false;
         setIsConnected(false);
         setPendingApproval(null);

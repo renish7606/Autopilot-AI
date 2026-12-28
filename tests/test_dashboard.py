@@ -224,6 +224,18 @@ def test_built_dashboard_approvals(tmp_path, monkeypatch):
                     assert "10 x 10 = 100" in review.locator("pre").inner_text()
                     button("Allow once").click()
                     page.get_by_text("Inserted the text in Notepad and left it unsaved.").wait_for()
+                    planner.setattr(manager, "check_permission", lambda name: None)
+                    planner.setattr("autopilot_ai.connectors.windows.available", lambda: object())
+                    box.fill("Open Notepad, maximize it, then write the tables of 1 to 10 and do not save")
+                    assert "Review each step" in hint.inner_text()
+                    box.press("Enter")
+                    checklist = review.get_by_role("list", name="Task steps")
+                    checklist.get_by_text("Awaiting approval").wait_for()
+                    assert checklist.get_by_role("listitem").count() == 3
+                    assert checklist.get_by_text("Needs approval").count() == 2
+                    review.get_by_role("button", name="Deny").click()
+                    page.get_by_text("Stopped. No further steps will run.").wait_for()
+                    assert page.get_by_role("list", name="Task steps").get_by_text("Skipped").count() == 2
                 with monkeypatch.context() as backup:
                     def unavailable(*args):
                         raise server.providers.Unavailable("Gemini · Temporary outage")

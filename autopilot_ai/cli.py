@@ -180,6 +180,8 @@ def format_report(report: dict) -> str:
     lines = [f"Task: {report.get('goal', 'AutoPilot task')}", f"Status: {labels.get(report.get('status'), 'Failed')}"]
     if report.get("session_id"):
         lines.append(f"Session ID: {report['session_id']}")
+    for number, row in enumerate(report.get("progress", []), 1):
+        lines.append(f"{number}. {row['title']} · {row['status']} · separate approval")
     if report.get("selected_folder"):
         lines.append(f"Selected folder: {report['selected_folder']}")
     if report.get("workflow") == "react_file_filter_copy":
@@ -408,6 +410,8 @@ def format_report(report: dict) -> str:
         lines.append("Review " + json.dumps(plan.get("arguments", {}), ensure_ascii=True))
         if report.get("planner") == "document":
             lines.append("Use --interactive to review and confirm this exact Word draft.")
+        elif report.get("progress"):
+            lines.append("Use --interactive to review each operation separately.")
         elif report.get("planner") in {"langgraph_react", "app_task"}:
             lines.append("Use --interactive to confirm model-selected actions.")
         else:

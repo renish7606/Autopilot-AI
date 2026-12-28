@@ -41,6 +41,9 @@ function routeHint(text: string, document: boolean, previousDocument: boolean) {
   if (/^(?:list|show) (?:all )?(?:open |visible )?windows[.!]?$/i.test(text)) return "Window list";
   if (/^(?:open|launch) (?:notepad|calculator|chrome|edge|paint|explorer)[.!]?$/i.test(text))
     return "Local launch";
+  if (/\b(?:open|start|launch)\s+(?:a new )?notepad\b/i.test(text) &&
+      /\b(?:maximi[sz]e|minimi[sz]e|restore|focus|tables?)\b/i.test(text))
+    return "App steps";
   if (/^(?:in )?(?:rupees|inr|usd|dollars)[?.!]?$/i.test(text) ||
       (/^(?:tell me|give me|show me|what|how much|gold|silver|today|current|latest|price|rate|cost|(?:18|22|24)\s*k)\b/i.test(text)
         && /\b(?:gold|silver)\b/i.test(text) && /\b(?:prices?|rates?|cost|worth|how much)\b/i.test(text)))
@@ -79,6 +82,7 @@ export default function InputBar({ welcome, isRunning, isConnected, approval, lo
     const route = routeHint(value,usesPage(value) || (!value && !!source),previousDocument);
     if (route==="Window list") return "Windows · List visible windows";
     if (route==="Local launch") return "Windows · Local app launch";
+    if (route==="App steps") return "Windows · Review each step before it runs";
     if (route==="Public quote") return "Market quotes · Public web search";
     if (!policy) return "Check AI settings for model availability";
     const document = route==="Document questions" || route==="Document follow-up";
