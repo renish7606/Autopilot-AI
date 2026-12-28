@@ -59,10 +59,20 @@ def _notepads():
     return [w for w in windows.windows() if gui.GetClassName(w["handle"]) == "Notepad"]
 
 
-def notepad_snapshot():
-    """Only retain window IDs, never text or window titles from before a launch."""
+def notepad_snapshot(*, include_tabs=False):
+    """Record identities only. A launch may create a tab in an existing window."""
     try:
-        return {(w["pid"], w["handle"]) for w in _notepads()}
+        before = {(w["pid"], w["handle"]): None for w in _notepads()}
+        if include_tabs:
+            for pid, handle in before:
+                try:
+                    path, created = _identity(pid)
+                    if _trusted_notepad(path) and "windowsapps" in str(path).casefold():
+                        ids, _ = _tab_ids(handle)
+                        before[pid, handle] = (created, ids)
+                except WINDOW_ERRORS:
+                    continue  # Cannot prove a new tab appeared in this window.
+        return before
     except WINDOW_ERRORS:
         return None
 
@@ -74,18 +84,39 @@ def bind_launch(output, before):
     deadline = time.monotonic() + 1.2
     try:
         while True:
-            candidates = [w for w in _notepads() if (w["pid"], w["handle"]) not in before]
+            candidates = []
+            for item in _notepads():
+                key = item["pid"], item["handle"]
+                if key not in before:
+                    candidates.append((item, None))
+                elif before[key]:
+                    created, old = before[key]
+                    ids, selected = _tab_ids(item["handle"])
+                    if ids - old == {selected} and created == _identity(item["pid"])[1]:
+                        candidates.append((item, list(selected)))
             if candidates or time.monotonic() >= deadline:
                 break
             time.sleep(.1)
         if len(candidates) == 1:
-            item = candidates[0]
+            item, tab = candidates[0]
             path, created = _identity(item["pid"])
             if _trusted_notepad(path):
                 output["window_ref"] = {"name":"notepad", "pid":item["pid"],
                                         "handle":item["handle"], "created":created}
+                if tab:
+                    output["new_tab"] = tab
     except WINDOW_ERRORS:
         return
+
+
+_EXECUTABLES = {"notepad": "notepad.exe", "calculator": "calculatorapp.exe",
+                "chrome": "chrome.exe", "edge": "msedge.exe", "paint": "mspaint.exe",
+                "explorer": "explorer.exe"}
+
+
+def matches_application(name, path):
+    return (Path(path).name.casefold() == _EXECUTABLES.get(name)
+            and (name != "notepad" or _trusted_notepad(path)))
 
 
 def launched(output):
@@ -102,10 +133,7 @@ def launched(output):
                 ref["created"] = created
         except WINDOW_ERRORS:
             pass  # Some Windows launchers hand off to a separate process.
-    handoff = {"notepad": "notepad.exe", "calculator": "calculatorapp.exe",
-               "chrome": "chrome.exe", "edge": "msedge.exe", "paint": "mspaint.exe",
-               "explorer": "explorer.exe"}
-    if ref and name in handoff and not ref["created"]:
+    if ref and name in _EXECUTABLES and not ref["created"]:
         # Some launchers hand off to an existing process. Bind only a unique
         # matching app at launch time, never a later replacement.
         try:
@@ -118,7 +146,7 @@ def launched(output):
                     path, created = _identity(window["pid"])
                 except WINDOW_ERRORS:
                     continue
-                if path.name.casefold() == handoff[name] and (name != "notepad" or _trusted_notepad(path)):
+                if matches_application(name, path):
                     candidates.append((window["pid"], created))
                 if len(candidates) > 1:
                     break
@@ -182,6 +210,33 @@ def _send(editor, message, size=0, buffer=None):
     return result.value
 
 
+def _tab_ids(handle):
+    """Return UI Automation identities without reading any document contents."""
+    try:
+        import pythoncom
+        pythoncom.CoInitialize()
+        try:
+            from pywinauto import Desktop
+            wrapper = Desktop(backend="uia").window(handle=handle).wrapper_object()
+            tabs = wrapper.descendants(control_type="TabItem")
+            ids = [tuple(t.element_info.element.GetRuntimeId()) for t in tabs]
+            selected = [key for key, t in zip(ids, tabs) if t.iface_selection_item.CurrentIsSelected]
+            if len(selected) == 1 and all(ids) and len(set(ids)) == len(ids):
+                return set(ids), selected[0]
+        finally:
+            pythoncom.CoUninitialize()
+    except Exception as exc:
+        raise ValueError("I couldn't verify the selected Notepad tab. Check the tab and try again.") from exc
+    raise ValueError("Select one blank Notepad tab and try again.")
+
+
+def _selected_tab(handle, path):
+    """Modern Notepad can reuse the same editor HWND for different tabs."""
+    if "windowsapps" in str(path).casefold():
+        return list(_tab_ids(handle)[1])
+    return None
+
+
 def _target(ref):
     matches = _notepads()
     if not matches and not ref:
@@ -201,14 +256,15 @@ def _target(ref):
     path, created = _identity(item["pid"])
     if not _trusted_notepad(path) or (ref and ref["created"] and created != ref["created"]):
         raise ValueError("The Notepad process changed. Request a fresh preview.")
+    tab = _selected_tab(item["handle"], path)
     editor = _edit_control(item["handle"], item["pid"])
     if _send(editor, 0x000E):  # WM_GETTEXTLENGTH
         raise ValueError("The Notepad tab already contains text. Open a blank tab to avoid overwriting your work.")
     return {"title": item["title"], "handle": item["handle"], "pid": item["pid"],
-            "created": created, "editor": editor}
+            "created": created, "editor": editor, **({"tab": tab} if tab else {})}
 
 
-def _valid_content(content):
+def valid_content(content):
     return (isinstance(content, str) and 0 < len(content) <= 6000 and content.strip()
             and not re.search(r"[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069\ud800-\udfff]", content))
 
@@ -216,7 +272,7 @@ def _valid_content(content):
 def preview(goal, roots, content, ref=None, *, just_launched=False, offer_launch=None):
     result = {"goal": goal, "planner": "app_task", "approved_roots": roots}
     content = content.replace("\r\n", "\n")
-    if not _valid_content(content):
+    if not valid_content(content):
         return dict(result, status="denied", message="Choose a shorter plain-text draft without control characters.")
     deadline = time.monotonic() + (2 if just_launched else 0)
     while True:
@@ -241,7 +297,7 @@ def insert(step):
     import win32con as con
     args = dict(step.arguments)
     content = args.pop("content", None)
-    if not _valid_content(content) or not step.requires_approval:
+    if not valid_content(content) or not step.requires_approval:
         raise ValueError("Invalid Notepad preview.")
     ref = restore_reference({"name": "notepad", **args})
     if not ref or not ref["created"] or _target(ref) != args:

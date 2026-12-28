@@ -61,6 +61,11 @@ def windows(title=""):
 def bind_window(args):
     """Pin a review to one visible window, and reject a replacement on resume."""
     matches = windows(args["title"])
+    if args["handle"] and args["pid"]:
+        pinned = [w for w in matches if (w["handle"], w["pid"]) == (args["handle"], args["pid"])]
+        if not pinned:
+            raise ValueError("The reviewed window changed. Request a fresh preview.")
+        matches = pinned
     if not matches and not args["handle"] and not args["pid"] and "action" in args:
         # Resolve an app nickname only before preview. Execution still requires
         # the exact reviewed title, handle and process.
@@ -132,7 +137,7 @@ def _checkbox(handle, label):
     return child, bool(value)
 
 
-def _matches(info, args):
+def matches_state(info, args):
     if "checked" in args:
         return _checkbox(info["handle"], args["label"])[1] == args["checked"]
     if args["action"] == "focus":
@@ -178,7 +183,7 @@ def execute_windows(name, args):
         raise ValueError("Unknown window operation.")
     for _ in range(15):
         current = bind_window(args)
-        if _matches(current, args):
+        if matches_state(current, args):
             return {**current, "text": f"{detail} · {args['title']}"}
         time.sleep(.05)
     raise ValueError("Windows did not confirm the requested state.")
@@ -191,4 +196,4 @@ def verify_windows(name, args, data):
     if name == "mcp_windows_inspect":
         return execute_windows(name, args) == data
     current = bind_window(args)
-    return all(data.get(k) == v for k, v in current.items()) and _matches(current, args)
+    return all(data.get(k) == v for k, v in current.items()) and matches_state(current, args)

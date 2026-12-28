@@ -120,13 +120,18 @@ class Manager:
                            "approval": spec.approval, "discovered": name.removeprefix("mcp_") in conn.catalog}
                           for name, spec in TOOLS.items() if spec.server == server]}
 
-    def authorize(self, policy, name, arguments, *, published=False) -> Authorization:
+    def check_permission(self, name):
         spec = TOOLS[name]
         settings = self.settings(spec.server)
         if not settings.enabled or name not in settings.allowed_tools:
             action = "Save permissions" if settings.enabled else "Enable connection"
             raise ValueError(f"Open MCP connections → {SERVERS[spec.server]}, select “{spec.description}” "
                              f"and click “{action}”. Then retry your request.")
+        return settings
+
+    def authorize(self, policy, name, arguments, *, published=False) -> Authorization:
+        spec = TOOLS[name]
+        settings = self.check_permission(name)
         if spec.server in CLOUD:
             self.require_account(spec.server)
             if spec.server == "github" and arguments["repo"].split("/")[-1] in {".", ".."}:
