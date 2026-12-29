@@ -7,9 +7,9 @@ $npmCachePath = Join-Path $projectRoot "down\npm-cache"
 Write-Host "Installing frontend dependencies..."
 Push-Location $frontendPath
 try {
-    npm.cmd install --cache $npmCachePath
+    npm.cmd ci --cache $npmCachePath
     if ($LASTEXITCODE -ne 0) {
-        throw "npm install failed with exit code $LASTEXITCODE."
+        throw "npm ci failed with exit code $LASTEXITCODE."
     }
 
     Write-Host "Building frontend..."
