@@ -105,7 +105,7 @@ def _application_task(request, policy, registry):
         if not request.app:
             question = "Which application do you mean? Open it in this chat or mention it by name."
         elif request.operation == "unsupported":
-            question = "I can open an app, adjust a window or insert text into a blank Notepad tab. I can't save or close it in this workflow."
+            question = "Which action should I take? I can open an app, adjust a window or insert text into a blank Notepad tab. I can't save or close it in this workflow."
         elif request.app != "notepad":
             question = "I couldn't confirm the action. Try asking to open, focus, minimize, maximize or restore the app."
         else:
@@ -514,8 +514,10 @@ def execute_steps(
         attempt_history = []
         for attempt in range(1, MAX_ATTEMPTS + 1):
             before = None
-            if step.tool_name == "launch_app" and step.arguments["app_name"].casefold() in {"notepad", "notepad.exe"}:
-                before = app_windows.notepad_snapshot(include_tabs=planner_used == "app_task" and inspection_only)
+            if step.tool_name == "launch_app":
+                before = app_windows.launch_snapshot(step.arguments["app_name"],
+                                                     include_tabs=planner_used == "app_task" and inspection_only)
+                task_control.checkpoint()
             if step.tool_name in MCP_TOOLS:
                 result = registry.execute(step.tool_name, step.arguments, approved_mcp=approved)
             elif step.tool_name == "run_command" and step.requires_approval:
@@ -554,9 +556,9 @@ def execute_steps(
             elif step.tool_name == "run_command":
                 verification = verify_command_execution(result)
             elif step.tool_name == "launch_app":
-                verification = verify_app_launch(result)
-                if verification.passed and before is not None:
+                if result.status == "success" and before is not None:
                     app_windows.bind_launch(result.output, before)
+                verification = verify_app_launch(result)
             elif step.tool_name == "read_file_contents":
                 verification = verify_file_contents(result, target, step.arguments["max_characters"], step.arguments["page_number"])
             elif step.tool_name == "open_pdf":

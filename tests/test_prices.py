@@ -68,6 +68,22 @@ def test_invalid_or_future_quote_does_not_search(tmp_path, prices):
     assert market.quote("Read gold price.pdf", None) is None
 
 
+@pytest.mark.parametrize("stamp", ["26/2/2025", "26-02-2025", "2025-2-26"])
+def test_single_digit_month_keeps_requested_date(stamp, prices):
+    assert market._day(stamp) == date(2025, 2, 26)
+
+
+def test_polite_quote_and_followup_use_dated_search(tmp_path, prices):
+    queries, _ = prices
+    session = ConversationSession(TaskMemory(":memory:"))
+    run = lambda goal: run_goal(goal, tmp_path)
+    first = session.handle("Can you tell me the gold price on 26/2/2025?", run)
+    assert first["status"] == "clarification_required" and not queries
+    result = session.handle("please in rupees", run)
+    assert result["status"] == "partially_completed"
+    assert queries == ["24K gold price India INR per gram 26 February 2025"]
+
+
 def test_explicit_unit_and_purity_survive_followup(tmp_path, prices):
     queries, snippets = prices
     snippets.append("26/12/2026 22K gold price ₹250 per 10 grams.")

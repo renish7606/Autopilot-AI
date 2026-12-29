@@ -106,7 +106,7 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                 <AnswerSource report={entry.output}/>
                 <p>{entry.summary}</p>
                 {doc && <button className="source-link" onClick={()=>documents.open(doc)}><FileText size={16}/>{doc.name}</button>}
-                <small>{prettyStatus(entry.status)} · {new Date(entry.timestamp).toLocaleString()}</small>
+                <small>{entry.status === "approval_required" ? "Past preview" : prettyStatus(entry.status)} · {new Date(entry.timestamp).toLocaleString()}</small>
               </article>;
             })}
           </>}
@@ -178,6 +178,9 @@ export default function CommandFeed({ events, history, isRunning, isConnected, p
                   {report?.message && <p className="answer">{report.message}</p>}
                   {last === event && report?.connection && <button className="source-link"
                     onClick={()=>openConnection(report.connection!)}>Review connection permissions</button>}
+                  {last === event && report?.can_retry && <button className="source-link"
+                    disabled={!isConnected || isRunning || loading || !!pendingApproval}
+                    onClick={()=>send("retry",lastOptions.current)}>Recheck and review</button>}
                   {last === event && startModel && (!success || partial) && /start ollama|ollama serve/i.test(report?.message ?? "") &&
                     <button className="source-link" disabled={starting} onClick={startModel}>{starting?"Starting…":"Start Ollama"}</button>}
                   {success && event.citation?.id===documents.id && documents.source && (documents.source.file || documents.source.sha256) &&

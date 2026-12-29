@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import re
+from .session_state import candidate_index
 
 
 @dataclass(frozen=True)
@@ -12,6 +13,7 @@ class Discovery:
     order: str = ""
     action: str = ""
     export: str = ""
+    position: int | None = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,7 @@ class AppRequest:
     actions: tuple[str, ...] = ()
     draft: str = ""
     question: str = ""
+    literal: str | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,10 @@ TaskRequest = str | WordDraft | FolderChoice | AppRequest | OpenPdfSummary | Res
 
 _PREFIX = re.compile(
     r"^(?:(?:hey|hi|bro|dude|autopilot|pl[sz]|please|kindly|(?:can|could|would) (?:you|u))[, ]+)+", re.I)
+
+
+def strip_greeting(text: str) -> str:
+    return _PREFIX.sub("", text.strip())
 
 
 def window_pdf_name(title):
@@ -137,8 +144,10 @@ def approved_folders_request(goal: str) -> bool:
 def workspace_listing(goal: str) -> bool:
     """A request to browse the workspace must not recursively search every approved root."""
     text = " ".join(_PREFIX.sub("", goal.strip()).casefold().rstrip("?.!").split())
+    if re.fullmatch(r"(?:show|list|display)(?: me)? (?:all )?(?:(?:my|the) )?files(?: and folders)?", text):
+        return True
     return bool(re.fullmatch(
-        r"(?:show|list|display)(?: me)? (?:all )?(?:the )?files(?: and folders| or search file ?names)? "
+        r"(?:show|list|display)(?: me)? (?:all )?(?:(?:the|my) )?files(?: and folders| or search file ?names)? "
         r"(?:in|inside|from) (?:(?:the|my) )?(?:approved )?workspace(?: folder)?", text,
     ))
 
@@ -169,21 +178,24 @@ def office_save_request(goal: str) -> tuple[str, str] | None:
 
 def informal_command(goal: str) -> str:
     """Strip conversational filler only from recognized, non-payload forms."""
-    text = _PREFIX.sub("", goal.strip()).rstrip("?!").strip()
+    text = strip_greeting(goal).rstrip("?!").strip()
     if re.search(r"\b(?:gmail|drive|github|mcp)\b|://", text, re.I):
         return goal
+    if re.match(r"(?:open|launch|show|list|display|what|which|minimi[sz]e|maximi[sz]e|focus|restore)\b", text, re.I):
+        text = text.removesuffix(".")
     if match := re.fullmatch(r"(chrome|calculator|notepad|edge|firefox|excel|word)(?: ko)? "
                              r"(minimi[sz]e|maximi[sz]e|focus|restore) (?:karo|kar do)", text, re.I):
         text = f"{match[2]} {match[1]}"
     if match := re.fullmatch(r"(calculator|notepad)(?: ko)? (?:kholo|open karo|open kar do)", text, re.I):
         return f"Open {match[1]}"
-    if re.fullmatch(r"(?:what (?:windows|apps) (?:are )?open|show (?:me )?(?:all )?(?:my )?open windows|"
-                    r"(?:open )?windows dikhao|list open windows)", text, re.I):
+    if re.fullmatch(r"(?:(?:what|which) (?:windows|apps) (?:are )?(?:currently )?open|"
+                    r"(?:show|list|display) (?:me )?(?:all )?(?:my |the )?(?:open|visible) (?:windows|apps)|"
+                    r"(?:open )?windows dikhao)", text, re.I):
         return "List open windows"
     if match := re.fullmatch(r"(minimi[sz]e|maximi[sz]e|focus|restore) (?:the )?(?:window )?"
                              r"(chrome|calculator|notepad|edge|firefox|excel|word)(?: window)?", text, re.I):
         return f'{match[1].lower().replace("se", "ze")} window "{match[2]}"'
-    if re.fullmatch(r"(?:open|launch) (?:calculator|notepad|chrome|edge)", text, re.I):
+    if re.fullmatch(r"(?:open|launch) (?:calculator|notepad|chrome|edge|paint|explorer)", text, re.I):
         return text
     if re.fullmatch(r"(?:read|summari[sz]e|sumarize|summrize|explain) [^?\n]+", text, re.I):
         return re.sub(r"^(?:sumarize|summrize) ", "Summarize ", text, flags=re.I)
@@ -214,21 +226,26 @@ def discover(goal: str) -> Discovery | None:
                              rf"(?: in (?:my |the )?({_FOLDER})(?: folder)?)?(?: are there)?", text):
         return Discovery(match[1], _folder(match[2]), action="count")
     # Separate the user's requested output from the lookup. The model never supplies a path.
-    lookup, *parts = re.split(r", (?:and )?| and (?:then )?| then ", original, maxsplit=2, flags=re.I)
+    lookup, *parts = re.split(r"(?:,\s*(?:(?:and )?then |and )?| and (?:then )?| then )", original, maxsplit=2, flags=re.I)
     lookup = lookup.lower()
     action = export = ""
+    position = None
     if parts:
         if len(parts) == 2:
             export = word_target(parts[1]) or ""
             if not export:
                 return None
-        if not re.fullmatch(r"(?:read|summari[sz]e|improve|rewrite) (?:it|this|its content|the content|the file)", parts[0], re.I):
+        step = re.fullmatch(r"(read|open|summari[sz]e|improve|rewrite) (.+)", parts[0], re.I)
+        if not step:
             return None
-        action = parts[0].split()[0].lower()
-        if export and action == "read":
+        action = step[1].lower()
+        position = candidate_index(step[2])
+        if position is None and not re.fullmatch(r"it|this|its content|the content|the file", step[2], re.I):
+            return None
+        if export and action in {"read", "open"}:
             return None
     match = re.fullmatch(
-        r"(find|fnd|show|list|locate|search for|look for|get|check|which|what|read|summari[sz]e)"
+        r"(find|fnd|show|list|locate|search for|look for|get|check|which|what|open|read|summari[sz]e)"
         r" (?:me )?(?:all )?(?:of )?(?:the |my )?(?:(latest|newest|most recent|oldest) )?(?:my )?"
         r"(downloaded )?(?:(interview preparation|interview prep|interview|resume|cv|"
         r"(?<=latest )[a-z0-9_-]+(?: [a-z0-9_-]+){0,2}) )?"
@@ -236,7 +253,13 @@ def discover(goal: str) -> Discovery | None:
     if not match:
         return None
     verb, order, downloaded, topic, kind, folder = match.groups()
-    if downloaded and folder or (verb in {"read", "summarize", "summarise"} and action):
+    if downloaded and folder or (verb in {"open", "read", "summarize", "summarise"} and action):
+        return None
+    if verb == "open":
+        if not order:
+            return None
+        action = "open"
+    if action == "open" and not kind.startswith(("pdf", "pfd")):
         return None
     if verb in {"read", "summarize", "summarise"}:
         action = verb
@@ -248,4 +271,4 @@ def discover(goal: str) -> Discovery | None:
             or kind.startswith(("presentation", "spreadsheet", "excel", "photo"))
             or "pfd" in text or folder and _folder(folder).lower() != folder and folder != "workspace"):
         return None
-    return Discovery(kind, _folder(folder or downloaded), topic or "", order or "", action, export)
+    return Discovery(kind, _folder(folder or downloaded), topic or "", order or "", action, export, position)

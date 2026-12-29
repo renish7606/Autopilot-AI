@@ -138,3 +138,19 @@ def test_model_interprets_unfamiliar_request_only_inside_app_scope(monkeypatch, 
 ])
 def test_existing_commands_stay_on_direct_path(text):
     assert tasks.recognize(text, REF) is None
+
+
+@pytest.mark.parametrize("text", ["Don't minimize Notepad", "Do not maximize it", "Never restore Notepad"])
+def test_negative_requests_do_not_propose_window_changes(text, tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, "generate", lambda *a, **kw: pytest.fail("unexpected model call"))
+    assert run_goal(tasks.recognize(text, REF), tmp_path)["status"] == "clarification_required"
+
+
+def test_clear_window_followup_does_not_need_cloud(tmp_path, editor, monkeypatch):
+    from autopilot_ai.connectors import manager
+    monkeypatch.setattr(runtime, "generate", lambda *a, **kw: pytest.fail("unexpected provider call"))
+    monkeypatch.setattr(manager.manager, "settings", lambda _: manager.Settings(
+        enabled=True, allowed_tools=["mcp_windows_state"]))
+    preview = run_goal(tasks.recognize("Could you maximise it?", REF), tmp_path)
+    assert preview["status"] == "approval_required"
+    assert preview["plan"]["arguments"]["handle"] == 111

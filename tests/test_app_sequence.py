@@ -111,9 +111,9 @@ def test_new_tab_handoff_requires_new_identity(desktop, monkeypatch, tmp_path):
     monkeypatch.setattr(app_windows, "_tab_ids", lambda h: (old, (2,)))
     ticks = iter([0, 3])
     monkeypatch.setattr(app_windows, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    output = {}
+    output = {"app_name": "Notepad"}
     app_windows.bind_launch(output, snapshot)
-    assert not output
+    assert "window_ref" not in output
     monkeypatch.setattr(app_windows, "_tab_ids", lambda h: (old | {(3,)}, (3,)))
     ticks = iter([0])
     app_windows.bind_launch(output, snapshot)
@@ -172,6 +172,69 @@ def test_permissions_checked_before_launch_and_after_decision(tmp_path, desktop)
     other = tmp_path / "other"
     other.mkdir()
     assert "folders changed" in resume_preview(run_goal(GOAL, tmp_path), tmp_path, [other])["message"]
+    assert not desktop.calls
+
+
+def test_preflight_retry_only_prepares_a_fresh_review(tmp_path, desktop):
+    session = ConversationSession(TaskMemory(":memory:"))
+    run = lambda goal: run_goal(goal, tmp_path)
+    desktop.enabled = False
+    failure = session.handle(GOAL, run)
+    assert failure["can_retry"] and "_blocked_request" not in failure
+    assert session.handle("retry", run)["status"] == "denied"
+    desktop.enabled = True
+    retry = session.handle("retry", run)
+    assert retry["plan"]["tool_name"] == "launch_app" and phases(retry)[0] == "waiting"
+    assert not desktop.calls
+    session.decline(retry, [])
+    assert session.handle("retry", run)["status"] == "clarification_required"
+    assert not desktop.calls
+
+
+def test_launcher_handoff_uses_new_window_only(tmp_path, desktop, monkeypatch):
+    from autopilot_ai.verifier import verify_app_launch
+    from autopilot_ai.contracts import ToolResult
+    monkeypatch.setattr(app_windows, "_identity", lambda pid: (tmp_path / "CalculatorApp.exe", "created"))
+    desktop.windows[0]["title"] = "Calculator"
+    snapshot = app_windows.launch_snapshot("calculator")
+    desktop.windows.append(dict(desktop.windows[0], handle=66, pid=77))
+    output = {"pid": 99, "app_name": "calculator", "executable_path": "calc.exe"}
+    app_windows.bind_launch(output, snapshot)
+    ref = app_windows.launched(output)
+    assert ref["handle"] == 66 and ref["pid"] == 77
+    result = ToolResult(status="success", output=output)
+    assert verify_app_launch(result).passed
+    desktop.windows.pop()
+    assert not verify_app_launch(result).passed
+
+
+def test_unrelated_pid_and_old_app_are_not_launch_evidence(monkeypatch):
+    from autopilot_ai.verifier import verify_app_launch
+    from autopilot_ai.contracts import ToolResult
+    monkeypatch.setattr("autopilot_ai.verifier.time.sleep", lambda _: None)
+    monkeypatch.setattr("autopilot_ai.verifier.subprocess.run", lambda *a, **kw:
+                        SimpleNamespace(returncode=0, stdout='"other.exe","42"\n"notepad.exe","77"\n'))
+    output = {"pid": 42, "app_name": "notepad", "executable_path": "notepad.exe"}
+    assert not verify_app_launch(ToolResult(status="success", output=output)).passed
+
+
+@pytest.mark.parametrize("text", [
+    'Please open Notepad, now maximize it and type "Meet at 5:30, in Chrome" in the blank tab and leave it open.',
+    "Pls open Notepad now maximize it then write “Meet at 5:30, in Chrome” without saving",
+])
+def test_polite_literal_task_has_no_cloud_or_payload_rewrite(tmp_path, desktop, text):
+    report = run_goal(text, tmp_path)
+    for _ in range(3):
+        assert report["status"] == "approval_required", report
+        report = resume_preview(report, tmp_path, [])
+    assert desktop.text == "Meet at 5:30, in Chrome"
+
+
+def test_single_quoted_draft_preserves_text(tmp_path, desktop):
+    desktop.windows[0]["handle"] = 20
+    result = run_goal('Type "Close Chrome.  Save budget.xlsx, then stop!" in Notepad, and do not save.', tmp_path)
+    assert result["plan"]["tool_name"] == "notepad_insert"
+    assert result["plan"]["arguments"]["content"] == "Close Chrome.  Save budget.xlsx, then stop!"
     assert not desktop.calls
 
 
@@ -265,13 +328,23 @@ def test_websocket_disconnect_new_decision_and_denial(tmp_path, desktop, monkeyp
             ws.send_json({"type": "approve", "session_id": sid, "approval_id": initial["approval_id"]})
             assert phases(until(ws, "task_started"))[0] == "running"
             pending = until(ws, "approval_required")
+            with client.websocket_connect("/ws/agent", headers=HEADERS) as other:
+                other.send_json({"type": "run_goal", "session_id": sid, "goal": "List approved directories"})
+                assert "other tab" in until(other, "error")["message"]
+                assert server._pending_approvals[sid]["id"] == pending["approval_id"]
         with client.websocket_connect("/ws/agent", headers=HEADERS) as ws:
             ws.send_json({"type": "approve", "session_id": sid, "approval_id": pending["approval_id"]})
             until(ws, "error")
             ws.send_json({"type": "run_goal", "goal": "retry", "session_id": sid})
             fresh = until(ws, "approval_required")
             assert fresh["approval_id"] != pending["approval_id"]
+            server._pending_approvals[sid]["expires"] = 0
+            ws.send_json({"type": "approve", "session_id": sid, "approval_id": fresh["approval_id"]})
+            assert "retry" in until(ws, "error")["message"]
+            ws.send_json({"type": "run_goal", "goal": "retry", "session_id": sid})
+            fresh = until(ws, "approval_required")
             ws.send_json({"type": "deny", "session_id": sid, "approval_id": fresh["approval_id"]})
             assert phases(until(ws, "approval_denied")) == ["completed", "cancelled", "skipped"]
             assert desktop.calls == ["launch"]
             assert "_sequence" not in str(server._memory.get_recent_history(sid))
+            assert server._memory.get_recent_history(sid)[-1]["status"] == "cancelled"

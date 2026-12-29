@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from .approved_dirs import (
@@ -18,6 +19,9 @@ from .memory import TaskMemory
 
 
 def main() -> None:
+    # Redirected Windows consoles may use an encoding that cannot print paths or review guidance.
+    if hasattr(sys.stdout, "reconfigure") and sys.stdout.encoding.lower() not in {"utf-8", "utf8"}:
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Run a bounded AutoPilot AI task.")
     parser.add_argument("goal", nargs="?", help="Natural-language task request or a bare filename")
     parser.add_argument("--workspace", type=Path, default=Path(__file__).resolve().parents[1] / "workspace")
@@ -127,6 +131,9 @@ def _run_interactive(args: argparse.Namespace) -> None:
         if pending is not None and message.casefold() in {"approve", "deny"}:
             preview, pending = pending, None
             if message.casefold() == "deny":
+                from .app_sequence import progress
+                state = preview.get("_sequence")
+                session.decline(preview, progress(state, "cancelled") if state else [])
                 print("Approval declined.")
                 continue
             from .approvals import resume_preview
@@ -170,6 +177,7 @@ def format_report(report: dict) -> str:
         "completed": "Completed",
         "answered": "Answered",
         "approval_required": "Approval required",
+        "cancelled": "Cancelled",
         "clarification_required": "Clarification required",
         "failed": "Failed",
         "partially_completed": "Partially completed",

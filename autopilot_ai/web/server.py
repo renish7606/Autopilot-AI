@@ -41,6 +41,8 @@ def _expire_reviews():
     for key, pending in list(_pending_approvals.items()):
         if pending["expires"] <= now:
             _pending_approvals.pop(key, None)
+            if key in _sessions:
+                _sessions[key].interrupted(pending["preview"])
 
 
 async def _cleanup_reviews():
@@ -251,6 +253,12 @@ async def _handle_run_goal(ws: WebSocket, message: dict[str, Any]) -> None:
     if session_id in _active_sessions:
         await _send_event(ws, "error", message="This session already has a task running.", session_id=session_id)
         return
+    _expire_reviews()
+    pending = _pending_approvals.get(session_id)
+    if pending and pending["owner"] is not ws:
+        await _send_event(ws, "error", message="Finish the pending review in the other tab or start a new chat.",
+                          session_id=session_id)
+        return
     _pending_approvals.pop(session_id, None)
     try:
         async with _running_task(ws, session, goal):
@@ -302,11 +310,18 @@ async def _handle_approval(ws: WebSocket, message: dict[str, Any]) -> None:
     del _pending_approvals[session_id]
     if message["type"] == "deny":
         state = pending["preview"].get("_sequence")
+        progress = app_sequence.progress(state, "cancelled") if state else []
+        async with _running_task(ws, _sessions[session_id], pending["goal"]):
+            await asyncio.to_thread(_sessions[session_id].decline, pending["preview"], progress)
         await _send_event(ws, "approval_denied", session_id=session_id, message="Approval declined.",
-                          progress=app_sequence.progress(state, "cancelled") if state else [])
+                          progress=progress)
         return
     if time.monotonic() >= pending["expires"]:
-        await _send_event(ws, "error", message="Approval expired. Request a fresh preview.")
+        session = _sessions[session_id]
+        resumable = session.interrupted(pending["preview"])
+        hint = ("Type retry to recheck the window and review the remaining steps."
+                if resumable else "Request a fresh preview.")
+        await _send_event(ws, "error", message="Approval expired. " + hint)
         return
     if message["type"] in ("pause", "resume"):
         pause = message["type"] == "pause"

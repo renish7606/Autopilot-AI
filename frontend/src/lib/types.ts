@@ -62,6 +62,7 @@ export interface StepReport {
 }
 
 export interface AgentReport {
+  can_retry?: boolean;
   progress?: TaskProgress[];
   provider?: string;
   model?: string;

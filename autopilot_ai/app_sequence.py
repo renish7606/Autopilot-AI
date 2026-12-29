@@ -87,9 +87,9 @@ def start(request, policy, registry):
         return _failure(state, str(exc), status="denied")
     if "write" in actions:
         draft = request.draft
-        literal = re.fullmatch(r'(?:type|write|put|insert|add)(?: the text| text)? "(.+)"(?: (?:in|into) (?:it|notepad))?', draft, re.I | re.S)
-        content = literal[1] if literal else tasks.multiplication(draft)
-        if not content and not re.search(r'\b(?:tables?|multiplication)\b|"', draft, re.I):
+        literal = tasks.literal_text(draft)
+        content = literal if literal is not None else tasks.multiplication(draft)
+        if literal is None and not content and not re.search(r'\b(?:tables?|multiplication)\b|["“”]', draft, re.I):
             proposal = tasks.plan(AppRequest(draft, "notepad", "write"))
             content = proposal[1] if proposal else None
         if content:

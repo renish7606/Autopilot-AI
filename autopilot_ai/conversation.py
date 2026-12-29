@@ -9,7 +9,7 @@ from .ai import tasks
 from .connectors.catalog import CLOUD, TOOLS, cloud_intent
 from .memory import TaskMemory
 from .intent import FolderChoice, TaskRequest, WordDraft, answer_followup, discover, document_followup, word_target
-from .intent import ResumeSequence, open_pdf_summary, window_pdf_name
+from .intent import AppRequest, ResumeSequence, open_pdf_summary, window_pdf_name
 from .intent import approved_folders_request, workspace_listing, office_save_request
 from .questions import MODEL_HELP, ask, document_prompt, question_list
 from .session_state import SessionState
@@ -38,7 +38,7 @@ class ConversationSession:
         self._pending_goal: str | None = None
         self._selected_path: str | None = None
         self._retry_read: str | None = None
-        self._retry_sequence = None
+        self._retry_sequence: AppRequest | ResumeSequence | None = None
         context = self.memory.get_context(self.session_id) if session_id is not None else {}
         names = context.get("window_pdfs", [])
         self._window_pdfs = tuple(
@@ -107,7 +107,10 @@ class ConversationSession:
 
     def record(self, message: str, report: dict[str, Any]) -> dict[str, Any]:
         """Record a completed turn without interpreting a permission decision as new input."""
-        self._retry_sequence = report.pop("_retry_sequence", None)
+        retry = report.pop("_retry_sequence", None)
+        self._retry_sequence = ResumeSequence(retry["goal"], retry) if retry else report.pop("_blocked_request", None)
+        if self._retry_sequence:
+            report["can_retry"] = True
         report["session_id"] = self.session_id
         label(report)
         if (report.get("status") in {"completed", "partially_completed", "approval_required"}
@@ -133,7 +136,16 @@ class ConversationSession:
         """Keep only an in-memory continuation, never the old approval or a launch."""
         state = preview.get("_sequence")
         if state and state["ref"] and state["actions"][state["index"]] != "launch":
-            self._retry_sequence = state
+            self._retry_sequence = ResumeSequence(state["goal"], state)
+            return True
+        return False
+
+    def decline(self, preview, progress):
+        """Record the decision without copying the draft, token or continuation."""
+        return self.record(preview["goal"], {
+            "goal": preview["goal"], "status": "cancelled", "progress": progress,
+            "message": "Approval declined. No further steps ran.",
+        })
 
     def _record_turn(self, message: str, report: dict[str, Any]) -> None:
         goal = str(report.get("goal", message))
@@ -158,13 +170,16 @@ class ConversationSession:
             result = entry.get("tool_result", {})
             verification = entry.get("verification", {})
             summary = report.get("message") or verification.get("summary") or result.get("error_code") or result.get("status") or report.get("status", "Turn recorded.")
+            status = result.get("status", report.get("status", "unknown"))
             if index == len(entries) - 1 and entry is not report:
                 # The final step represents the result when reopening a multi-step turn.
                 entry = {**entry, **{key: report[key] for key in
-                         ("planner", "provider", "model", "route_reason", "fallback") if key in report}}
+                         ("planner", "provider", "model", "route_reason", "fallback", "progress") if key in report}}
+                if report.get("status") in {"failed", "denied", "error", "partially_completed", "approval_required"}:
+                    status = report["status"]
             self.memory.record_step(
                 self.session_id, goal, str(plan.get("tool_name", "conversation")),
-                str(result.get("status", report.get("status", "unknown"))), str(summary), entry,
+                str(status), str(summary), entry,
                 context if index == len(entries) - 1 else None,
             )
 
@@ -214,7 +229,7 @@ class ConversationSession:
         normalized = text.casefold()
         retry, self._retry_sequence = self._retry_sequence, None
         if retry and normalized in {"retry", "try again", "resume", "continue"}:
-            return run_task(ResumeSequence(retry["goal"], retry))
+            return self._new_task(retry.goal, run_task, retry)
         if chain := tasks.sequence(message, self._app):
             self._clear()
             return self._new_task(message, run_task, chain)
@@ -270,7 +285,7 @@ class ConversationSession:
             self._clear()
         if normalized in {"retry", "try again"}:
             if not self._retry_read:
-                return self._clarify(message, "There is no failed read to retry. Please specify the task again.")
+                return self._clarify(message, "There is no task I can safely resume. Please specify the task again.")
             return self._act(message, "read", self._retry_read, run_task)
         if filename := word_target(message):
             if not self._answer:
@@ -375,6 +390,12 @@ class ConversationSession:
 
     def _new_task(self, message: str, run_task: TaskRunner, resolved: TaskRequest | None = None) -> dict[str, Any]:
         report = run_task(resolved or message)
+        if (isinstance(resolved, AppRequest) and resolved.operation == "sequence"
+                and report.get("connection") == "windows" and report["status"] == "denied"
+                and not report.get("steps")):
+            # No launch or draft generation occurred. Retry still needs a fresh preview.
+            report["_blocked_request"] = resolved
+            report["message"] += " Type retry here after enabling the tool."
         if report.get("status") in {"failed", "denied", "error"}:
             read = re.fullmatch(r'(?:please\s+)?read\s+(?:file\s+)?([^"\r\n]+|"[^"]+")', message.strip(), re.I)
             if read and not re.search(r"\b(?:then|and)\b", message, re.I) and _valid_path(read[1].strip('"')):

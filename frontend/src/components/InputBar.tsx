@@ -24,7 +24,7 @@ interface InputBarProps extends ComposerOptions {
 const actions = [
   { label: "Browse files", goal: "List files in workspace", Icon: FolderOpen },
   { label: "Find PDFs", goal: "Find PDFs", Icon: FileSearch },
-  { label: "Create sheet", goal: "Create budget.xlsx with Item,Cost; Hosting,99", Icon: Sheet },
+  { label: "Create sheet", goal: "Create budget.xlsx with Item,Cost; Hosting,99 and save it to workspace", Icon: Sheet },
   { label: "List windows", goal: "List open windows", Icon: Monitor },
   { label: "Open Notepad", goal: "Open Notepad", Icon: NotepadText },
   { label: "Inspect window", goal: "Inspect active window", Icon: Monitor },
@@ -36,9 +36,12 @@ const actions = [
 // A hint only. Drafts stay in the browser until submission. The server chooses
 // the actual route and reviews the exact text before any cloud request.
 function routeHint(text: string, document: boolean, previousDocument: boolean) {
+  text = text.replace(/^(?:(?:hey|hi|bro|autopilot|pl[sz]|please|kindly|(?:can|could|would) (?:you|u))[, ]+)+/i, "");
+  if (!document && /^(?:(?:open|launch|start) (?:a new )?notepad.*)?(?:type|insert|put|write|add) (?:the text |text )?["“']/i.test(text)
+      && /\bnotepad\b/i.test(text)) return "Notepad text";
   if (document || /\b[\w.-]+\.pdf\b/i.test(text) || /\bopen(?:ed)?\b.*\bpdf\b/i.test(text))
     return "Document questions";
-  if (/^(?:list|show) (?:all )?(?:open |visible )?windows[.!]?$/i.test(text)) return "Window list";
+  if (/^(?:list|show|display) (?:me )?(?:all )?(?:my |the )?(?:open |visible )?(?:windows|apps)[.?!]?$/i.test(text)) return "Window list";
   if (/^(?:open|launch) (?:notepad|calculator|chrome|edge|paint|explorer)[.!]?$/i.test(text))
     return "Local launch";
   if (/\b(?:open|start|launch)\s+(?:a new )?notepad\b/i.test(text) &&
@@ -83,6 +86,7 @@ export default function InputBar({ welcome, isRunning, isConnected, approval, lo
     if (route==="Window list") return "Windows · List visible windows";
     if (route==="Local launch") return "Windows · Local app launch";
     if (route==="App steps") return "Windows · Review each step before it runs";
+    if (route==="Notepad text") return "Notepad · Review text before insertion";
     if (route==="Public quote") return "Market quotes · Public web search";
     if (!policy) return "Check AI settings for model availability";
     const document = route==="Document questions" || route==="Document follow-up";

@@ -77,17 +77,38 @@ def notepad_snapshot(*, include_tabs=False):
         return None
 
 
+def launch_snapshot(app, *, include_tabs=False):
+    name = _app_name(app)
+    if name == "notepad":
+        return notepad_snapshot(include_tabs=include_tabs)
+    if name in _EXECUTABLES:
+        try:
+            return {(w["pid"], w["handle"]): None for w in windows.windows()}
+        except WINDOW_ERRORS:
+            return None
+    return None
+
+
 def bind_launch(output, before):
-    """Windows 11 can create a new window in the old process while the launcher is still alive."""
+    """Require a new matching window or tab, including Windows launcher handoffs."""
     if before is None:
+        return
+    name = _app_name(output.get("app_name", ""))
+    if name not in _EXECUTABLES:
         return
     deadline = time.monotonic() + 1.2
     try:
         while True:
             candidates = []
-            for item in _notepads():
+            for item in (_notepads() if name == "notepad" else windows.windows()):
                 key = item["pid"], item["handle"]
                 if key not in before:
+                    try:
+                        path, _ = _identity(item["pid"])
+                    except WINDOW_ERRORS:
+                        continue
+                    if not matches_application(name, path):
+                        continue
                     candidates.append((item, None))
                 elif before[key]:
                     created, old = before[key]
@@ -100,8 +121,8 @@ def bind_launch(output, before):
         if len(candidates) == 1:
             item, tab = candidates[0]
             path, created = _identity(item["pid"])
-            if _trusted_notepad(path):
-                output["window_ref"] = {"name":"notepad", "pid":item["pid"],
+            if matches_application(name, path):
+                output["window_ref"] = {"name":name, "pid":item["pid"],
                                         "handle":item["handle"], "created":created}
                 if tab:
                     output["new_tab"] = tab
@@ -119,10 +140,14 @@ def matches_application(name, path):
             and (name != "notepad" or _trusted_notepad(path)))
 
 
+def _app_name(value):
+    name = str(value).casefold().removesuffix(".exe")
+    return {"google chrome": "chrome", "calc": "calculator", "msedge": "edge", "mspaint": "paint"}.get(name, name)
+
+
 def launched(output):
-    name = str(output.get("app_name", "")).casefold().removesuffix(".exe")
-    name = {"google chrome": "chrome", "calc": "calculator", "msedge": "edge", "mspaint": "paint"}.get(name, name)
-    if name == "notepad" and (window := restore_reference(output.get("window_ref"))):
+    name = _app_name(output.get("app_name", ""))
+    if name in _EXECUTABLES and (window := restore_reference(output.get("window_ref"))):
         if window["name"] == name and window.get("handle") and window["created"]:
             return window
     ref = restore_reference({"name": name, "pid": output.get("pid"), "created": ""})
@@ -133,27 +158,7 @@ def launched(output):
                 ref["created"] = created
         except WINDOW_ERRORS:
             pass  # Some Windows launchers hand off to a separate process.
-    if ref and name in _EXECUTABLES and not ref["created"]:
-        # Some launchers hand off to an existing process. Bind only a unique
-        # matching app at launch time, never a later replacement.
-        try:
-            gui = windows.available()
-            candidates = []
-            for window in windows.windows():
-                if name == "notepad" and gui.GetClassName(window["handle"]) != "Notepad":
-                    continue
-                try:
-                    path, created = _identity(window["pid"])
-                except WINDOW_ERRORS:
-                    continue
-                if matches_application(name, path):
-                    candidates.append((window["pid"], created))
-                if len(candidates) > 1:
-                    break
-            if len(candidates) == 1:
-                ref.update(pid=candidates[0][0], created=candidates[0][1])
-        except WINDOW_ERRORS:
-            pass
+    # A pre-existing instance with the same executable is not launch evidence.
     return ref
 
 
@@ -323,6 +328,9 @@ def after_launch(report, content):
     if report["status"] != "completed":
         return report
     ref = launched(report["tool_result"]["output"])
+    if not ref or not ref["created"]:
+        return {"goal": report["goal"], "planner": "app_task", "steps": [report], "status": "partially_completed",
+                "message": "I couldn't identify the new Notepad window. No text was inserted."}
     next_step = preview(report["goal"], report["approved_roots"], content, ref, just_launched=True)
     next_step["steps"] = [report]
     return next_step

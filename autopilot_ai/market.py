@@ -2,6 +2,7 @@
 
 from datetime import date, datetime
 import re
+from .intent import strip_greeting
 
 
 _CURRENCY = r"(?<!\w)(?:(?:indian )?rupees?|inr|₹|india|usd|(?:us )?dollars?|\$)(?!\w)"
@@ -11,7 +12,7 @@ _CONTEXT = r"(?:18k |22k |24k )?(?:gold|silver) price \d{4}-\d{2}-\d{2}(?: per (
 
 
 def currency_reply(text):
-    return re.fullmatch(rf"(?:please )?(?:in |for )?({_CURRENCY})(?: please)?", text, re.I)
+    return re.fullmatch(rf"(?:in |for )?({_CURRENCY})(?: please)?", strip_greeting(text), re.I)
 
 
 def resume(context, currency):
@@ -28,7 +29,7 @@ def _day(text):
     if len(dates) != 1:
         raise ValueError
     value = dates[0].replace("/", "-")
-    return datetime.strptime(value, "%Y-%m-%d" if value[4] == "-" else "%d-%m-%Y").date()
+    return datetime.strptime(value, "%Y-%m-%d" if len(value.split("-")[0]) == 4 else "%d-%m-%Y").date()
 
 
 def _excerpt(row, day, metal, purity, india, unit):
@@ -51,7 +52,7 @@ def _excerpt(row, day, metal, purity, india, unit):
 
 
 def is_quote_request(goal):
-    text = " ".join(goal.lower().strip(" .?!").split())
+    text = " ".join(strip_greeting(goal).lower().strip(" .?!").split())
     if not re.search(r"\b(gold|silver)\b", text) or not re.search(r"\b(?:prices?|rates?|cost|worth|how much)\b", text):
         return False
     if not re.match(r"^(?:please )?(?:tell me|give me|show me|what|how much|gold|silver|today|current|"
@@ -64,7 +65,7 @@ def is_quote_request(goal):
 def quote(goal, search):
     if not is_quote_request(goal):
         return None
-    text = " ".join(goal.lower().strip(" .?!").split())
+    text = " ".join(strip_greeting(goal).lower().strip(" .?!").split())
     metals = re.findall(r"\b(gold|silver)\b", text)
     karats = re.findall(_KARAT, text)
     result = {"goal": goal, "status": "clarification_required"}

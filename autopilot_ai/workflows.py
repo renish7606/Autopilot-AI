@@ -116,7 +116,9 @@ def run_discovery(goal, request, policy, registry):
         if request.topic:
             found["message"] = "Matching documents\n" + "\n".join(found["matching_paths"])
         return found
-    if len(paths) > 1:
+    if request.position is not None and 1 <= request.position <= len(paths):
+        paths = [paths[request.position - 1]]
+    elif len(paths) > 1 or request.position is not None:
         return {"goal": goal, "status": "clarification_required", "steps": [found],
                 "candidate_kind": "read_file", "candidates": found["matching_paths"],
                 "requested_tool": request.action or "search_result", "export": request.export,
@@ -127,6 +129,11 @@ def run_discovery(goal, request, policy, registry):
         found.update(selected_path=path, message=f"{label} matching file\n{path}\nYou can ask me to read or summarize it.")
         return found
 
+    if request.action == "open":
+        step = tool_step("open_pdf", {"path": path}, "Open the selected PDF in your viewer.")
+        result = execute_steps(goal, policy, registry, [step], "heuristic")
+        return {**result, "steps": [found]} if result["status"] == "approval_required" else result
+
     result = read_search_hit(goal, policy, registry, found, path)
     if result["status"] == "completed" and request.action != "read":
         _answer_from_read(goal, request.action, result)
@@ -135,5 +142,11 @@ def run_discovery(goal, request, policy, registry):
         draft = WordDraft(goal, request.export, result["answer"])
         return {**preview_word(draft, policy, registry), "steps": steps, "answer": draft.content}
     return {"goal": goal, "planner": "heuristic", "steps": steps, "status": result["status"],
+            **({"connection": result["connection"]} if result.get("connection") else {}),
+            "iterations": 0, "progress": [
+                {"title": "Find matching files", "status": "completed", "requires_approval": False},
+                {"title": f"{request.action.capitalize()} {paths[0].name}",
+                 "status": "completed" if result["status"] == "completed" else "failed", "requires_approval": False},
+            ],
             "message": result.get("message", f"Read {path}."), "answer": result.get("answer"),
             "approved_roots": found["approved_roots"]}

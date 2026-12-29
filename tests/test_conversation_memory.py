@@ -158,6 +158,40 @@ def test_combined_search_and_read_bypasses_model_and_remembers_list(tmp_path, mo
     assert session.handle("2", run)["tool_result"]["output"]["content"] == "b"
 
 
+def test_polite_workspace_request_never_reaches_cloud(tmp_path, monkeypatch):
+    monkeypatch.setattr("autopilot_ai.questions.ask", lambda *a, **kw: pytest.fail("unexpected model call"))
+    for text in ("Can you show my files?", "List my files in the workspace", "Show me all files and folders"):
+        result = run_goal(text, tmp_path)
+        assert result["plan"]["tool_name"] == "list_directory" and result["verification"]["passed"]
+
+
+def test_ordinal_summary_uses_verified_search_and_keeps_followups(tmp_path, monkeypatch):
+    chat = ConversationSession(TaskMemory(":memory:"))
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.txt").write_text("content-" + name)
+    prompts = []
+    monkeypatch.setattr("autopilot_ai.conversation.generate", lambda prompt, *a: prompts.append(prompt) or "Result")
+    run = lambda goal: run_goal(goal, tmp_path)
+    result = chat.handle("Could you find my text files, then summarize the second one?", run)
+    assert result["status"] == "completed" and result["answer"] == "Result"
+    assert "content-b" in prompts[0] and "content-a" not in prompts[0]
+    assert chat.handle("read previous", run)["tool_result"]["output"]["content"] == "content-a"
+    missing = chat.handle("Find text files and summarize the fifth one", run)
+    assert missing["status"] == "clarification_required" and len(prompts) == 1
+    assert chat.handle("1", run)["answer"] == "Result"
+    assert "content-a" in prompts[-1]
+
+
+def test_latest_pdf_needs_fresh_approval_if_replaced(tmp_path):
+    from autopilot_ai.approvals import resume_preview
+    path = tmp_path / "report.pdf"
+    path.write_bytes(b"%PDF-test")
+    preview = run_goal("Open my most recent PDF from workspace", tmp_path)
+    assert preview["status"] == "approval_required" and preview["resolved_path"] == str(path)
+    path.write_bytes(b"%PDF-new contents")
+    assert resume_preview(preview, tmp_path, [])["status"] == "denied"
+
+
 def test_ambiguous_summary_completes_after_selection(tmp_path, monkeypatch):
     session = ConversationSession(TaskMemory(":memory:"))
     for name in ("first", "second"):

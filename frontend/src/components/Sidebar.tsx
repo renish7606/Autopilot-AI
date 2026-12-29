@@ -70,6 +70,8 @@ function Tasks({ events, history, inspect }: { events: AgentEvent[]; history: Hi
     const state = last.event === "approval_required" ? last.paused ? "Paused" : "Needs approval" : last.event === "approval_denied" ? "Declined"
       : last.event === "clarification" ? "Waiting for a reply" : last.event === "error" ? "Failed" : last.report?.status || "Running";
     const details=evidence(turn.filter(e=>e.event==="step_done"));
+    const progress = last.progress ?? last.report?.progress;
+    if (progress?.length) details.push(...progress.map(step => step.title + " · " + step.status));
     if (last.event==="approval_required") {
       details.push("Pending · "+(last.plan?.description || "Review model request"));
       if (Array.isArray(last.remaining)) details.push(...last.remaining.map(item=>"Next · "+item));

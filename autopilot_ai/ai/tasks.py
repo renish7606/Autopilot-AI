@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from ..intent import AppRequest, informal_command
+from ..intent import AppRequest, informal_command, strip_greeting
 from . import credentials, runtime
 
 
@@ -20,7 +20,7 @@ _WINDOW = {
     "restore": r"restore|bring .{1,40} back",
     "focus": r"focus|switch to|go back to|bring .{1,40} to (?:the )?front",
 }
-_NO_SAVE = re.compile(r"\b(?:(?:(?:do not|don['’]?t|never) save|without saving)(?: it| the file)?|leave (?:it )?unsaved)\b")
+_NO_SAVE = re.compile(r"\b(?:(?:(?:do not|don['’]?t|never) save|without saving)(?: it| the file)?|(?:leave|keep) (?:it |the tab )?(?:unsaved|open))\b")
 _RANGE = re.compile(r"\b(\d{1,3})\s*(?:to|through|[-–])\s*(\d{1,3})\b")
 _SYSTEM = (
     "Plan one requested desktop task. Use only the named application and permitted actions. "
@@ -44,6 +44,16 @@ class DraftProposal(Proposal):
 
 _CLAUSE = re.compile(r"\s*(?:[,;]|\.(?=\s)|\b(?:and then|then|after that|and|next|finally|but)\b|&)\s*", re.I)
 _LITERAL = re.compile(r'''"[^"]*"|“[^”]*”|(?<!\w)'[^']*'(?!\w)''')
+_TYPE = r"(?:type|write|put|insert|add)(?: the text| text)?"
+_IN_EDITOR = r"(?:in|into) (?:it|there|(?:the |that |this )?(?:(?:open|blank) )?(?:notepad(?: tab| window)?|tab|editor))"
+_NEGATED = re.compile(r"\b(?:do not|don['’]?t|never|avoid|without|not)\s+(?:open|start|launch|focus|"
+                      r"minimi[sz]e|maximi[sz]e|restore|write|type|insert|make|create)\b", re.I)
+
+
+def literal_text(clause):
+    """Preserve the original string, including whitespace, punctuation and app names."""
+    match = re.fullmatch(rf"{_TYPE} ({_LITERAL.pattern})(?: {_IN_EDITOR})?", clause, re.I)
+    return match[1][1:-1] if match else None
 _TARGET = r"(?:(?:the|my|a|an|that|this) )?(?:(?:new|blank|open|windows|google|microsoft) )*(?:" + _NAME.pattern + r"|it|window|app)(?: window| app)?"
 
 
@@ -52,15 +62,18 @@ def sequence(goal, previous=None):
     literals = []
 
     def protect(match):
-        literals.append(match[0][1:-1])
+        literals.append(match[0])
         return f"\x00{len(literals)-1}\x00"
 
     if "\x00" in goal:
         return None
-    text = " ".join(_LITERAL.sub(protect, goal).strip(" .?!").split())
-    text = re.sub(r"^(?:(?:hey|bro|please|kindly|can you|could you|would you|i want you to)[, ]+)+", "", text, flags=re.I)
+    text = " ".join(_LITERAL.sub(protect, strip_greeting(goal)).strip(" .?!").split())
+    text = re.sub(r"^i want you to ", "", text, flags=re.I)
     window = "|".join(_WINDOW.values())
     if not re.match(rf"^(?:{_START}|{window}|{_WRITE})\b", text, re.I):
+        return None
+    if re.match(r"^(?:create|write|make|add|insert)\b", text, re.I) and re.search(
+            r"\b(?:file|folder|directory|workbook|spreadsheet|document)\b|\.(?:txt|md|csv|docx|xlsx|pptx)\b", text, re.I):
         return None
     names = {name.casefold() for name in _NAME.findall(text)}
     if not names and not _REFERENCE.search(text.casefold()):
@@ -68,7 +81,7 @@ def sequence(goal, previous=None):
     if not re.search(rf"\b(?:{window}|{_START})\b", text, re.I):
         return None
     # Accept omitted punctuation between a complete target and another imperative.
-    text = re.sub(rf"\b({_NAME.pattern}|it|window) +(?=(?:{window}|{_WRITE})\b)", r"\1, ", text, flags=re.I)
+    text = re.sub(rf"\b({_NAME.pattern}|it|window) +(?:now +)?(?=(?:{window}|{_WRITE})\b)", r"\1, ", text, flags=re.I)
     parts = [p for p in _CLAUSE.split(text) if p]
     if len(parts) < 2:
         return None
@@ -85,7 +98,7 @@ def sequence(goal, previous=None):
     actions = []
     draft = ""
     for part in parts:
-        clause = re.sub(r"^(?:please|kindly) ", "", part, flags=re.I)
+        clause = re.sub(r"^(?:please|kindly|now) ", "", part, flags=re.I)
         clause = re.sub(r" (?:please|for me)$", "", clause, flags=re.I)
         if _NO_SAVE.fullmatch(clause.casefold()):
             continue
@@ -102,7 +115,7 @@ def sequence(goal, previous=None):
         if (re.match(rf"^{_WRITE} .+", lower) and app == "notepad"
                 and not re.search(r"\b(save|saving|send|delete|close|execute|run|upload|download|overwrite|replace|install)\b", lower)):
             actions.append("write")
-            draft = re.sub(r"\x00(\d+)\x00", lambda m: '"' + literals[int(m[1])] + '"', clause)
+            draft = re.sub(r"\x00(\d+)\x00", lambda m: literals[int(m[1])], clause)
             continue
         if re.search(r"\b(?:save|saving|close)\b", lower):
             return clarify("I can't save or close a Notepad tab in this workflow. Should I leave the draft unsaved instead?")
@@ -119,8 +132,17 @@ def recognize(goal, previous=None):
     """Keep direct commands, quoted tool payloads and questions on their original paths."""
     if request := sequence(goal, previous):
         return request
-    text = " ".join(goal.casefold().strip(" .?!").split())
-    text = re.sub(r"^(?:(?:hey|bro|please|kindly|can you|could you|would you)[, ]+)+", "", text)
+    raw = strip_greeting(goal).rstrip(" .?!")
+    direct = re.sub(rf"(?:,?\s+(?:and |but )?|,\s*){_NO_SAVE.pattern}$", "", raw, flags=re.I)
+    if (literal := literal_text(direct)) is not None:
+        target = _LITERAL.sub("", direct).strip().casefold()
+        if re.search(rf" {_IN_EDITOR}$", target):
+            ref = previous if previous and previous["name"] == "notepad" else None
+            if "notepad" not in target and not ref:
+                return AppRequest(goal, "", "unsupported")
+            return AppRequest(goal, "notepad", "write", ref, literal=literal)
+        return None
+    text = " ".join(raw.casefold().split())
     if (not text or re.fullmatch(r'type(?: text)? (["\']).*\1', text)
             or re.match(r'^(?:run|execute|search|find|read|save|append|overwrite|'
                         r'copy|move|delete|send|summarize|explain|why|how|what|when|where|tell me about)\b', text)
@@ -149,7 +171,9 @@ def recognize(goal, previous=None):
     if re.match(r"(?:show|list)\b.*\b(?:files|folders|documents|pdfs)\b", text):
         return None
     # Words inside a quoted draft must not turn into a window action.
-    intent = re.sub(r'"[^"]*"', "", text)
+    intent = _LITERAL.sub("", text)
+    if _NEGATED.search(intent):
+        return AppRequest(goal, app, "unsupported", previous)
     if re.search(r"\b(?:save|saving|delete|close|send|run|execute|overwrite|replace|install|download|upload)\b",
                  _NO_SAVE.sub("", intent)):
         return AppRequest(goal, app, "unsupported", previous)
@@ -185,6 +209,14 @@ def multiplication(text):
 def plan(request):
     """Validate a single structured response against the user's locally resolved intent."""
     if request.app not in APPS or request.operation == "unsupported":
+        return None
+    if request.operation in _WINDOW and re.fullmatch(
+            rf"(?:{_WINDOW[request.operation]})(?: {_TARGET})?", strip_greeting(request.goal).rstrip(" .?!"), re.I):
+        return request.operation, ""
+    if request.literal is not None:
+        if (request.app == "notepad" and request.operation == "write" and request.literal.strip()
+                and not credentials.looks_like_key(request.literal)):
+            return "draft", request.literal
         return None
     writing = request.operation in {"write", "launch_write"}
     if writing and request.app != "notepad":

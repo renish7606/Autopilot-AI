@@ -36,6 +36,16 @@ def verify_app_launch(result: ToolResult) -> Verification:
     executable = output.get("executable_path")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not isinstance(executable, str) or not executable:
         return Verification(passed=False, summary="Application launch output was malformed.", evidence=output)
+    if output.get("window_ref"):
+        from .app_windows import WINDOW_ERRORS, launched, remembered_window
+        ref = launched(output)
+        if ref and ref.get("handle"):
+            try:
+                remembered_window(ref)
+                return Verification(passed=True, summary="Confirmed the newly opened window and its process.",
+                                    evidence={"pid": ref["pid"], "handle": ref["handle"]})
+            except WINDOW_ERRORS:
+                return Verification(passed=False, summary="The new window closed or changed during launch.")
     time.sleep(0.5)
     try:
         observation = subprocess.run(
@@ -53,7 +63,8 @@ def verify_app_launch(result: ToolResult) -> Verification:
     process_rows = [row for row in rows if len(row) >= 2]
     pid_matches = any(row[1] == str(pid) for row in process_rows)
     executable_matches = any(row[0].casefold() == expected_name for row in process_rows)
-    passed = observation.returncode == 0 and (pid_matches or executable_matches)
+    passed = observation.returncode == 0 and any(
+        row[1] == str(pid) and row[0].casefold() == expected_name for row in process_rows)
     return Verification(
         passed=passed,
         summary="Application launch independently verified by Windows process listing." if passed else "Windows did not find the launched process or executable.",
