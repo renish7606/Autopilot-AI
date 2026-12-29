@@ -7,20 +7,20 @@ environment already shows (.venv), you do not need to activate it again.
 1. START HERE
 -------------
 
-Set-Location D:\Agent
+# Open PowerShell in the repository root.
 if (-not $env:VIRTUAL_ENV) { .\.venv\Scripts\Activate.ps1 }
 $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
 
 Use `python` below. It will resolve to the active .venv Python.
-Do not run pytest from C:\Users\ASUS; run it from D:\Agent so it only
+Run pytest from the repository root so it only
 collects this project's tests.
 
-# If Python dependencies are missing, install them using D: for the pip cache.
-$env:PIP_CACHE_DIR = "D:\Agent\down\pip-cache"
-python -m pip install -r requirements.txt
+# If Python dependencies are missing, install them using the project pip cache.
+$env:PIP_CACHE_DIR = "$PWD\down\pip-cache"
+python -m pip install -e ".[test]"
 
-# If local Chromium is missing, install its browser files under D:.
-$env:PLAYWRIGHT_BROWSERS_PATH = "D:\Agent\down\playwright-browsers"
+# If local Chromium is missing, install its browser files in the project cache.
+$env:PLAYWRIGHT_BROWSERS_PATH = "$PWD\down\playwright-browsers"
 python -m playwright install chromium
 
 
@@ -30,7 +30,7 @@ python -m playwright install chromium
 # Default tests (does not require Ollama or an interactive desktop)
 python -m pytest
 
-# Include the real Playwright test. Chromium must be installed under D:\Agent\down.
+# Include the real Playwright test. Chromium must be installed under $PWD\down.
 # This uses a temporary local web page and does not contact a paid service.
 $env:AUTOPILOT_RUN_BROWSER_INTEGRATION = "1"
 python -m pytest tests/test_integration.py -v
@@ -67,26 +67,26 @@ if ($listener) {
         python -m autopilot_ai.cli "Find source-check.txt" --planner ollama --debug
     }
     else {
-        Write-Host "Qwen is not listed. Do not pull until Ollama is configured to store models under D:\Agent\down\models."
-        Write-Host "Restart Ollama with OLLAMA_MODELS set to that D: path, then pull the model from a second PowerShell window."
+        Write-Host "Qwen is not listed. Do not pull until Ollama is configured to store models under $PWD\down\models."
+        Write-Host "Restart Ollama with OLLAMA_MODELS set to the project model directory, then pull the model from a second PowerShell window."
     }
 }
 elseif (-not $ollamaProcess) {
     # No server/process: start it in this PowerShell window and leave it open.
-    # Use a second PowerShell window for AutoPilot. Model files are stored on D:.
-    $env:OLLAMA_MODELS = "D:\Agent\down\models"
+    # Use a second PowerShell window for AutoPilot. Model files are stored under down/models.
+    $env:OLLAMA_MODELS = "$PWD\down\models"
     ollama serve
 }
 else {
     # A process exists but is not listening. Do not start a duplicate server.
-    # Quit it from the system tray (or Ctrl+C in its server terminal), restart with D: configured.
-    Write-Host "Ollama is running but is not listening on port 11434. Restart it with OLLAMA_MODELS set to D:\Agent\down\models."
+    # Quit it from the system tray (or Ctrl+C in its server terminal), restart with the project model directory configured.
+    Write-Host "Ollama is running but is not listening on port 11434. Restart it with OLLAMA_MODELS set to $PWD\down\models."
 }
 
 # Only use this block if you just started `ollama serve` above. Skip it if the
 # already-listening branch ran AutoPilot. Use a SECOND PowerShell window to
-# pull a missing model; the server must have OLLAMA_MODELS set to D:.
-Set-Location D:\Agent
+# pull a missing model; the server must have OLLAMA_MODELS set to the project model directory.
+# Open PowerShell in the repository root.
 .\.venv\Scripts\Activate.ps1
 ollama pull qwen2.5:0.5b
 (Invoke-RestMethod http://127.0.0.1:11434/api/tags).models | Select-Object -ExpandProperty name
@@ -129,14 +129,14 @@ python -m autopilot_ai.cli --interactive --planner heuristic
 python -m autopilot_ai.cli --list-approved-dirs
 
 # Search Downloads once without saving it to the persistent allowlist:
-python -m autopilot_ai.cli "AutoPilot_AI_Project_Blueprint.pdf" --planner heuristic --approved-dir "C:\Users\ASUS\Downloads"
+python -m autopilot_ai.cli "report.pdf" --planner heuristic --approved-dir "$env:USERPROFILE\Downloads"
 
 # Permanently allow Downloads for filename search, then verify the allowlist:
-python -m autopilot_ai.cli --approve-dir "C:\Users\ASUS\Downloads"
+python -m autopilot_ai.cli --approve-dir "$env:USERPROFILE\Downloads"
 python -m autopilot_ai.cli --list-approved-dirs
 
 # Remove Downloads from the persistent allowlist later if desired:
-python -m autopilot_ai.cli --unapprove-dir "C:\Users\ASUS\Downloads"
+python -m autopilot_ai.cli --unapprove-dir "$env:USERPROFILE\Downloads"
 
 
 6. CREATE A FOLDER (APPROVAL REQUIRED)
@@ -194,7 +194,7 @@ python -m autopilot_ai.cli "Search Google for Python 3.12 release notes and summ
 python -m autopilot_ai.cli "Inspect active window" --planner heuristic --delay-seconds 5
 
 # UI Automation reads visible controls. If that fails, a screenshot of the
-# foreground window's visible region is saved under D:\Agent\down\screenshots.
+# foreground window's visible region is saved under $PWD\down\screenshots.
 # Inspection itself is read-only; see the next section for approved actions.
 
 

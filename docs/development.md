@@ -2,7 +2,7 @@
 
 [AutoPilot AI](../README.md)
 
-[Manual setup](#manual-setup) · [Development servers](#development-servers) · [Release checks](#release-checks) · [Individual checks](#individual-checks)
+[Manual setup](#manual-setup) Â· [Development servers](#development-servers) Â· [Release checks](#release-checks) Â· [Individual checks](#individual-checks)
 
 ## Manual setup
 
@@ -13,7 +13,7 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 $env:PIP_CACHE_DIR = "$PWD\down\pip-cache"
 $env:PLAYWRIGHT_BROWSERS_PATH = "$PWD\down\playwright-browsers"
-python -m pip install -r requirements.txt
+python -m pip install -e ".[test]"
 npm.cmd --prefix frontend ci --cache "$PWD\down\npm-cache"
 npm.cmd --prefix frontend run build
 ~~~
@@ -111,4 +111,4 @@ python -m pytest tests/test_integration.py -m windows_integration -v -rs
 
 Integration tests are opt-in. They may need a local Chromium install, a running Ollama model, or an unlocked Windows desktop. Some filesystem tests skip when Windows symlink privileges are unavailable.
 
-For a longer PowerShell walkthrough with sample files and verification commands, see [run.txt](../run.txt).
+For a longer PowerShell walkthrough with sample files and verification commands, see [the PowerShell walkthrough](powershell-walkthrough.txt).
